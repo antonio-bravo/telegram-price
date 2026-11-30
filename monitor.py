@@ -228,6 +228,103 @@ def extraer_precio_amazon(texto):
     # En Amazon NUNCA usar fallback global para evitar capturar anuncios patrocinados de otros artículos
     return None
 
+KEEPA_DOMAIN_IDS = {
+    "amazon.com": 1, "amazon.co.uk": 2, "amazon.de": 3, "amazon.fr": 4,
+    "amazon.co.jp": 5, "amazon.ca": 6, "amazon.it": 8, "amazon.es": 9,
+    "amazon.nl": 10, "amazon.com.be": 16, "amazon.pl": 18,
+}
+
+def extraer_detalles_amazon(texto, url, precio_actual=None):
+    """Extrae metadatos estilo Keepa (vendedor, logística FBA/Amazon, PVP tachado, cupón, enlace Keepa)."""
+    if not texto or not url:
+        return None
+    texto_unescaped = html.unescape(texto)
+    parsed = urlparse(url)
+    domain = parsed.netloc.lower().removeprefix("www.")
+    if "amazon." not in domain:
+        return None
+
+    info = {}
+
+    # 1. Enlace directo al histórico de precios en Keepa
+    m_asin = re.search(r'/(?:dp|gp/product)/([A-Z0-9]{10})', parsed.path)
+    domain_id = next((v for k, v in KEEPA_DOMAIN_IDS.items() if k in domain), None)
+    if m_asin and domain_id:
+        info["asin"] = m_asin.group(1)
+        info["keepa_url"] = f"https://keepa.com/#!product/{domain_id}-{m_asin.group(1)}"
+
+    # 2. Vendedor y Logística (Amazon Directo vs FBA vs Tercero)
+    vendedor = None
+    enviado_por = None
+
+    zona_seller = ""
+    for marker in ['id="tabular-buybox"', "id='tabular-buybox'", "fulfillerInfoFeature_feature_div", "merchantInfoFeature_feature_div", 'id="merchant-info"', "id='merchant-info'"]:
+        pos_m = texto_unescaped.find(marker)
+        if pos_m != -1:
+            zona_seller = texto_unescaped[pos_m:pos_m+3500]
+            break
+
+    if zona_seller:
+        zona_clean = re.sub(r'<[^>]+>', ' ', zona_seller)
+        zona_clean = re.sub(r'\s+', ' ', zona_clean).strip()
+        zona_lower = zona_clean.lower()
+
+        if re.search(r'(?:vendido y enviado por amazon|sold and shipped by amazon|verkauf und versand durch amazon|venduto e spedito da amazon|expédié et vendu par amazon|remitente\s*/\s*vendedor\s*:?\s*amazon)', zona_lower):
+            vendedor = "Amazon"
+            enviado_por = "Amazon"
+        else:
+            m_rv = re.search(r'remitente\s*/\s*vendedor\s*:?\s*([A-Za-z0-9À-ÿ\s.,&_-]{2,45}?)(?:\s+(?:remitente|vendedor|se puede|devoluciones|pago|política|ver|see|detalles)|$)', zona_clean, re.IGNORECASE)
+            if m_rv:
+                vendedor = m_rv.group(1).strip(" .:-")
+                # Si el nombre aparece repetido (ej. "MarcMax GmbH MarcMax GmbH" por dos divs juntos), quedarnos con una sola copia
+                palabras_v = vendedor.split()
+                if len(palabras_v) >= 2 and len(palabras_v) % 2 == 0 and palabras_v[:len(palabras_v)//2] == palabras_v[len(palabras_v)//2:]:
+                    vendedor = " ".join(palabras_v[:len(palabras_v)//2])
+                enviado_por = vendedor
+            else:
+                m_env = re.search(r'(?:env[ií]o desde|enviado por|remitente|ships from|versandt durch|spedito da|expédié par)\s*:?\s*([A-Za-z0-9À-ÿ\s.,&_-]{2,45}?)(?:\s+(?:vendido|vendedor|sold|verkauf|venduto|vendu|ver|see|detalles|política)|$)', zona_clean, re.IGNORECASE)
+                if m_env:
+                    enviado_por = m_env.group(1).strip(" .:-")
+                m_vend = re.search(r'(?:vendido por|vendedor|sold by|verkäufer|venduto da|vendu par)\s*:?\s*([A-Za-z0-9À-ÿ\s.,&_-]{2,45}?)(?:\s+(?:enviado|remitente|ships|versandt|spedito|expédié|y\s+enviado|and\s+fulfilled|und\s+versand|ver|see|detalles|se puede|devoluciones|pago)|$)', zona_clean, re.IGNORECASE)
+                if m_vend:
+                    vendedor = m_vend.group(1).strip(" .:-")
+
+    if vendedor and "amazon" in vendedor.lower():
+        info["tipo_vendedor"] = "🟠 Amazon Directo (Vendido y enviado por Amazon)"
+    elif enviado_por and "amazon" in enviado_por.lower():
+        v_txt = vendedor or "Tercero"
+        info["tipo_vendedor"] = f"🔵 Nuevo FBA ({v_txt} · Envío por Amazon)"
+    elif vendedor:
+        info["tipo_vendedor"] = f"🟣 Nuevo Tercero ({vendedor})"
+
+    # 3. PVP recomendado / Precio anterior tachado (basisPrice)
+    for id_cont in ["corePriceDisplay_desktop_feature_div", "corePrice_desktop", "apex_desktop"]:
+        pos = texto_unescaped.find(id_cont)
+        if pos != -1:
+            zona_p = texto_unescaped[pos:pos+4000]
+            m_basis = re.search(r'(?:basisPrice|a-text-price)[^>]*>.*?class=["\'][^"\']*a-offscreen[^"\']*["\'][^>]*>([^<]+)</span>', zona_p, re.DOTALL | re.IGNORECASE)
+            if m_basis:
+                try:
+                    pvp = convertir_numero(m_basis.group(1))
+                    if pvp and (precio_actual is None or pvp > precio_actual * 1.02) and pvp <= 100000:
+                        info["pvp_tachado"] = pvp
+                        if precio_actual:
+                            info["descuento_pct"] = round((1 - (precio_actual / pvp)) * 100)
+                        break
+                except ValueError:
+                    pass
+
+    # 4. Cupón de descuento activo
+    m_cup = re.search(r'(?:id=["\']couponBadge[^"\']*["\'][^>]*>|class=["\'][^"\']*couponLabelText[^"\']*["\'][^>]*>|promoPriceBlockMessage[^>]*>)(.{0,400})', texto_unescaped, re.DOTALL | re.IGNORECASE)
+    if m_cup:
+        cup_txt = re.sub(r'<[^>]+>', ' ', m_cup.group(1))
+        cup_txt = re.sub(r'\s+', ' ', cup_txt).strip()
+        m_ahorro = re.search(r'(?:aplicar\s+cup[óo]n\s+de\s+|ahorra\s+|cup[óo]n\s+(?:de|del)\s+|save\s+|coupon\s+|rabatt\s+)([\d.,]+\s*(?:€|%))', cup_txt, re.IGNORECASE)
+        if m_ahorro:
+            info["cupon"] = m_ahorro.group(1).strip()
+
+    return info
+
 def es_articulo_disponible(texto, url):
     if not texto or not url:
         return True
@@ -455,15 +552,24 @@ def extraer_precio(texto, url=""):
             except ValueError: continue
     return None
 
-def extraer_envio(texto):
-    texto_lower = texto.lower()
-    terminos_gratis = ["envío gratis", "envio gratis", "envío gratuito", "free shipping", "kostenloser versand", "livraison gratuite", "spedizione gratuita", "gratis verzending", "darmowa dostawa"]
+def extraer_envio(texto, url=""):
+    texto_eval = texto
+    if url and "amazon." in url.lower():
+        # En Amazon, aislar el bloque de envío del BuyBox para no leer banners globales de Prime/35€
+        m_deliv = re.search(r'id=["\'](?:deliveryBlockMessage|mir-layout-DELIVERY_BLOCK)["\'][^>]*>(.{0,2000})', texto, re.DOTALL | re.IGNORECASE)
+        if m_deliv:
+            texto_eval = re.sub(r'<[^>]+>', ' ', m_deliv.group(1))
+        else:
+            return None
+
+    texto_lower = texto_eval.lower()
+    terminos_gratis = ["envío gratis", "envio gratis", "entrega gratis", "envío gratuito", "free shipping", "free delivery", "kostenloser versand", "gratis lieferung", "livraison gratuite", "spedizione gratuita", "gratis verzending", "darmowa dostawa"]
     for termino in terminos_gratis:
         if termino in texto_lower: return 0.0
     patrones = [
-        r"(?:gastos de |coste de )?env[ií]o\s*(?:desde|de|:)?\s*(\d+(?:[.,]\d{1,2})?)\s*€",
-        r"(?:shipping|delivery)(?:\s*to\s*spain)?\s*(?:from|:)?\s*€?\s*(\d+(?:[.,]\d{1,2})?)",
-        r"(?:versand|lieferung)(?:\s*nach\s*spanien)?\s*(?:ab|:)?\s*(\d+(?:[.,]\d{1,2})?)\s*€",
+        r"(?:gastos de |coste de )?env[ií]o\s*(?:desde|de|por|:)?\s*(\d+(?:[.,]\d{1,2})?)\s*€",
+        r"(?:entrega|delivery|shipping)(?:\s*to\s*spain)?\s*(?:por|from|for|:)?\s*€?\s*(\d+(?:[.,]\d{1,2})?)\s*€?",
+        r"(?:versand|lieferung)(?:\s*nach\s*spanien)?\s*(?:ab|für|:)?\s*(\d+(?:[.,]\d{1,2})?)\s*€",
     ]
     for patron in patrones:
         coincidencia = re.search(patron, texto_lower)
@@ -756,12 +862,28 @@ def crear_mensaje(producto, oferta, evaluacion, bajada=False):
     pais = oferta.get("pais", "🇪🇺 Europa")
     condicion = oferta.get("condicion", "Nuevo")
     estado_str = f"♻️ {condicion}" if any(x in condicion.lower() for x in ["reacondicionado", "segunda mano", "renewed"]) else "🆕 Nuevo"
-    mensaje = f"{titulo}\n\n📦 {producto['nombre']}\n🏪 Tienda: {tienda} ({pais})\n🏷️ Estado: {estado_str}\n\n💶 Precio producto: {oferta['precio']:.2f} {moneda}\n🚚 Gastos de envío a España: {evaluacion['origen_envio']}\n💰 Total unidad (con envío): {evaluacion['total_unidad']:.2f} {moneda}\n🔢 Cantidad pedido: {evaluacion['cantidad']}\n🧾 Total pedido (con envío): {evaluacion['total_pedido']:.2f} {moneda}\n"
+    amz = oferta.get("amazon_info") or {}
+
+    mensaje = f"{titulo}\n\n📦 {producto['nombre']}\n🏪 Tienda: {tienda} ({pais})\n🏷️ Estado: {estado_str}\n"
+    if amz.get("tipo_vendedor"):
+        mensaje += f"🏢 Vendedor: {amz['tipo_vendedor']}\n"
+
+    mensaje += f"\n💶 Precio producto: {oferta['precio']:.2f} {moneda}"
+    if amz.get("pvp_tachado") and amz.get("descuento_pct"):
+        mensaje += f" (PVP: {amz['pvp_tachado']:.2f} {moneda} · -{amz['descuento_pct']}%)"
+    mensaje += "\n"
+
+    if amz.get("cupon"):
+        mensaje += f"🎟️ Cupón disponible en ficha: {amz['cupon']}\n"
+
+    mensaje += f"🚚 Gastos de envío a España: {evaluacion['origen_envio']}\n💰 Total unidad (con envío): {evaluacion['total_unidad']:.2f} {moneda}\n🔢 Cantidad pedido: {evaluacion['cantidad']}\n🧾 Total pedido (con envío): {evaluacion['total_pedido']:.2f} {moneda}\n"
     if evaluacion["precio_medida"] is not None:
         mensaje += f"📊 Coste por {producto.get('unidad_medida', '')}: {evaluacion['precio_medida']:.2f} {moneda}/{producto.get('unidad_medida', '')}\n"
     if evaluacion["es_internacional"]: mensaje += "\nℹ️ Tienda europea con envío a España. Verifica el importe final en el carrito.\n"
     elif not evaluacion["envio_conocido"]: mensaje += "\n⚠️ Gastos de envío estimados. Verifica antes de comprar.\n"
     mensaje += f"\n🔗 ENLACE A LA OFERTA:\n{oferta['url']}"
+    if amz.get("keepa_url"):
+        mensaje += f"\n\n📊 Histórico de precios Keepa:\n{amz['keepa_url']}"
     return mensaje
 
 def clave_oferta(producto, oferta):
@@ -1032,6 +1154,23 @@ class BrowserManager:
             finally:
                 await context.close()
 
+def _construir_oferta(producto, url, titulo, texto_html, precio):
+    tienda_nombre, pais, es_inter = detectar_tienda_y_pais(url)
+    return {
+        "producto_id": producto["id"],
+        "producto": producto["nombre"],
+        "tienda": urlparse(url).netloc.lower().removeprefix("www."),
+        "tienda_nombre": tienda_nombre,
+        "pais": pais,
+        "es_internacional": es_inter,
+        "precio": precio,
+        "envio": extraer_envio(texto_html, url),
+        "url": url,
+        "titulo": titulo or producto["nombre"],
+        "condicion": detectar_condicion(url, titulo or "", texto_html),
+        "amazon_info": extraer_detalles_amazon(texto_html, url, precio),
+    }
+
 async def consultar_url_async(url, producto, config, browser_mgr, semaphore):
     async with semaphore:
         headers = {
@@ -1039,6 +1178,8 @@ async def consultar_url_async(url, producto, config, browser_mgr, semaphore):
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
             "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
         }
+        if "amazon." in url.lower():
+            headers["Cookie"] = "i18n-prefs=EUR"
         texto = None
 
         # 1. Petición rápida con curl_cffi (imita huella TLS de Chrome para saltar bloqueos de Cloudflare/Amazon)
@@ -1071,14 +1212,7 @@ async def consultar_url_async(url, producto, config, browser_mgr, semaphore):
                 titulo = producto["nombre"]
                 m_title = re.search(r'<title[^>]*>(.*?)</title>', texto, re.IGNORECASE | re.DOTALL)
                 if m_title: titulo = html.unescape(m_title.group(1)).strip()
-                tienda_nombre, pais, es_inter = detectar_tienda_y_pais(url)
-                return {
-                    "producto_id": producto["id"], "producto": producto["nombre"],
-                    "tienda": urlparse(url).netloc.lower().removeprefix("www."),
-                    "tienda_nombre": tienda_nombre, "pais": pais, "es_internacional": es_inter,
-                    "precio": precio, "envio": extraer_envio(texto), "url": url,
-                    "titulo": titulo, "condicion": detectar_condicion(url, titulo, texto),
-                }
+                return _construir_oferta(producto, url, titulo, texto, precio)
 
         # 2. FALLBACK Playwright si la petición HTTP directa no devolvió precio
         if browser_mgr.disponible:
@@ -1090,15 +1224,7 @@ async def consultar_url_async(url, producto, config, browser_mgr, semaphore):
                     return None
                 precio_pw = extraer_precio(html_content, url)
                 if precio_pw:
-                    tienda_nombre, pais, es_inter = detectar_tienda_y_pais(url)
-                    return {
-                        "producto_id": producto["id"], "producto": producto["nombre"],
-                        "tienda": urlparse(url).netloc.lower().removeprefix("www."),
-                        "tienda_nombre": tienda_nombre, "pais": pais, "es_internacional": es_inter,
-                        "precio": precio_pw, "envio": extraer_envio(html_content), "url": url,
-                        "titulo": titulo_real or producto["nombre"],
-                        "condicion": detectar_condicion(url, titulo_real, html_content),
-                    }
+                    return _construir_oferta(producto, url, titulo_real or producto["nombre"], html_content, precio_pw)
                 else:
                     print(f"   ℹ️ Playwright cargó {urlparse(url).netloc} ({len(html_content)} bytes), pero no detectó precio.")
         else:

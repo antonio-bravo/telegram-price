@@ -60,6 +60,18 @@
       "capacidad": null,
       "unidad_medida": null,
       "activo": true
+    },
+    {
+      "id": "wd-red-6tb",
+      "nombre": "WD Red Plus 6TB",
+      "busqueda": "WD60EFPX",
+      "precio_maximo_unidad": 310,
+      "precio_maximo_pedido": null,
+      "precio_maximo_por_unidad_medida": null,
+      "cantidad": 1,
+      "capacidad": null,
+      "unidad_medida": null,
+      "activo": true
     }
   ]
 }

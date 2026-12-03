@@ -48,6 +48,18 @@
       "precio_maximo_por_unidad_medida": null,
       "cantidad": 1,
       "activo": true
+    },
+    {
+      "id": "wd-red-8tb\"",
+      "nombre": "WD Red Plus 8TB",
+      "busqueda": "WD80EFPX",
+      "precio_maximo_unidad": 383,
+      "precio_maximo_pedido": null,
+      "precio_maximo_por_unidad_medida": null,
+      "cantidad": 1,
+      "capacidad": null,
+      "unidad_medida": null,
+      "activo": true
     }
   ]
 }

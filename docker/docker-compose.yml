@@ -45,6 +45,10 @@ services:
       # tiendas como Amazon, Wallapop y Vinted directamente sin bloqueos de IP
       - MODO_RESIDENCIAL=true
 
+      # Proxy opcional SOLO para DuckDuckGo (descomenta junto al servicio 'warp-proxy' abajo
+      # si quieres aislar las búsquedas de DuckDuckGo de tu IP doméstica usando Cloudflare WARP)
+      # - DDG_PROXY=socks5h://warp-proxy:9091
+
       # Panel web local (puerto 9999)
       - WEB_PORT=9999
       - WEB_ENABLED=true
@@ -95,3 +99,13 @@ services:
       - WATCHTOWER_CLEANUP=true
       # Ejecuta la comprobación todos los dias a las 06:30 hora peninsular
       - WATCHTOWER_SCHEDULE=0 30 6 * * *
+
+  # ============================================================
+  # PROXY CLOUDFLARE WARP OPCIONAL (SOLO PARA DUCKDUCKGO)
+  # ============================================================
+  # Descomenta este servicio y la variable DDG_PROXY arriba si quieres
+  # que DuckDuckGo salga por Cloudflare WARP sin afectar al resto de tiendas:
+  # warp-proxy:
+  #   image: monius/docker-warp-socks:latest
+  #   container_name: warp-proxy
+  #   restart: unless-stopped

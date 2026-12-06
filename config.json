@@ -72,6 +72,18 @@
       "capacidad": null,
       "unidad_medida": null,
       "activo": true
+    },
+    {
+      "id": "bonito-ortiz-82g",
+      "nombre": "Bonito del Norte Ortiz 82g",
+      "busqueda": "Bonito del Norte Ortiz aceite de oliva 82g",
+      "precio_maximo_unidad": 2.65,
+      "precio_maximo_pedido": null,
+      "precio_maximo_por_unidad_medida": null,
+      "cantidad": 1,
+      "capacidad": 82,
+      "unidad_medida": "g",
+      "activo": true
     }
   ]
 }

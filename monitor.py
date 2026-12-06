@@ -43,6 +43,14 @@ TERMINOS_EXCLUSION_DEFECTO = [
     "cable", "carcasa", "caddy", "funda", "dock", "adaptador"
 ]
 
+TIENDAS_ALIMENTACION_DEFECTO = [
+    "carrefour.es", "alcampo.es", "elcorteingles.es", "hipercor.es",
+    "dia.es", "eroski.es", "consum.es", "miravia.es",
+    "gadisline.com", "condisline.com"
+]
+
+UNIDADES_ALIMENTACION = {"g", "gr", "grs", "kg", "ml", "cl", "l", "lt", "ud", "uds"}
+
 COLUMNAS_CSV = [
     "fecha", "producto_id", "producto", "tienda", "pais",
     "precio_producto", "envio", "envio_confirmado", "total_unidad_con_envio",
@@ -70,6 +78,9 @@ def cargar_configuracion():
     config.setdefault("envio_por_defecto", 4.50)
     config.setdefault("notificar_bajadas", True)
     config.setdefault("solo_nuevas_ofertas", True)
+    config.setdefault("aplicar_cheque_regalo_en_objetivo", True)
+    config.setdefault("incluir_alimentacion", True)
+    config.setdefault("tiendas_alimentacion", list(TIENDAS_ALIMENTACION_DEFECTO))
     config.setdefault("excluir_terminos", list(TERMINOS_EXCLUSION_DEFECTO))
     config.setdefault("productos", [])
     return config
@@ -142,13 +153,13 @@ def extraer_precio_amazon(texto):
         if m_off and re.search(r'\d', m_off.group(1)):
             try:
                 val = convertir_numero(m_off.group(1))
-                if 1 <= val <= 100000: return val
+                if 0.10 <= val <= 100000: return val
             except ValueError: pass
         m_whole = re.search(r"""class=["\x27]a-price-whole["\x27][^>]*>(\d+).*?class=["\x27]a-price-fraction["\x27][^>]*>(\d+)""", snippet, re.DOTALL | re.IGNORECASE)
         if m_whole:
             try:
                 val = float(f"{m_whole.group(1)}.{m_whole.group(2)}")
-                if 1 <= val <= 100000: return val
+                if 0.10 <= val <= 100000: return val
             except ValueError: pass
         return None
 
@@ -176,7 +187,7 @@ def extraer_precio_amazon(texto):
     if m_cust:
         try:
             val = convertir_numero(m_cust.group(1))
-            if 1 <= val <= 100000: return val
+            if 0.10 <= val <= 100000: return val
         except ValueError: pass
 
     # 4. Contenedores principales de precio de Amazon (fallback si no tiene clase priceToPay)
@@ -191,7 +202,7 @@ def extraer_precio_amazon(texto):
     if m_pb:
         try:
             val = convertir_numero(m_pb.group(1))
-            if 1 <= val <= 100000: return val
+            if 0.10 <= val <= 100000: return val
         except ValueError: pass
 
     # 6. Inputs ocultos y JSON de twister (último recurso porque a veces contienen precio neto sin IVA)
@@ -205,7 +216,7 @@ def extraer_precio_amazon(texto):
         if m:
             try:
                 val = convertir_numero(m.group(1))
-                if 1 <= val <= 100000: return val
+                if 0.10 <= val <= 100000: return val
             except ValueError: pass
 
     m_twister = re.search(r"""twister-plus-buying-options-price-data["\x27][^>]*>(\{.*?\})</div>""", texto, re.DOTALL)
@@ -214,7 +225,7 @@ def extraer_precio_amazon(texto):
         if m_amt:
             try:
                 val = convertir_numero(m_amt.group(1))
-                if 1 <= val <= 100000: return val
+                if 0.10 <= val <= 100000: return val
             except ValueError: pass
 
     # 7. Ofertas de otros vendedores (OLP)
@@ -222,7 +233,7 @@ def extraer_precio_amazon(texto):
     if m_olp:
         try:
             val = convertir_numero(m_olp.group(1))
-            if 1 <= val <= 100000: return val
+            if 0.10 <= val <= 100000: return val
         except ValueError: pass
 
     # En Amazon NUNCA usar fallback global para evitar capturar anuncios patrocinados de otros artículos
@@ -409,21 +420,21 @@ def extraer_precio(texto, url=""):
         if m_w_json:
             try:
                 p = float(m_w_json.group(1))
-                if 1 <= p <= 100000: return p
+                if 0.10 <= p <= 100000: return p
             except ValueError: pass
         # En el título de la página (ej: 'por 319,95 EUR' o 'per 319,95 EUR')
         m_w_title = re.search(r'(?:por|per|for|pour)\s*([\d.,]+)\s*(?:€|eur)\b', texto_unescaped, re.IGNORECASE)
         if m_w_title:
             try:
                 p = float(m_w_title.group(1).replace(",", "."))
-                if 1 <= p <= 100000: return p
+                if 0.10 <= p <= 100000: return p
             except ValueError: pass
         # Elemento DOM de precio
         m_w_dom = re.search(r'class=["\'][^"\']*(?:itemprice|item-detail-price)[^"\']*["\'][^>]*>.*?([\d.,]+)\s*€', texto_unescaped, re.DOTALL | re.IGNORECASE)
         if m_w_dom:
             try:
                 p = float(m_w_dom.group(1).replace(",", "."))
-                if 1 <= p <= 100000: return p
+                if 0.10 <= p <= 100000: return p
             except ValueError: pass
 
     # 3. Extractor especializado para PcComponentes
@@ -433,7 +444,7 @@ def extraer_precio(texto, url=""):
             try:
                 clean = re.sub(r"[^\d.,]", "", m_pcc.group(1).replace(",", "."))
                 p = float(clean)
-                if 1 <= p <= 100000: return p
+                if 0.10 <= p <= 100000: return p
             except ValueError: pass
 
     # 4. Extractor especializado para Geizhals y Guenstiger
@@ -443,7 +454,7 @@ def extraer_precio(texto, url=""):
             try:
                 clean = re.sub(r"[^\d.,]", "", m_gh.group(1).replace(",", "."))
                 val = float(clean)
-                if 1 <= val <= 100000: return val
+                if 0.10 <= val <= 100000: return val
             except ValueError: pass
 
     moneda = r"(?:€|eur(?:os)?)"
@@ -485,7 +496,7 @@ def extraer_precio(texto, url=""):
                             precio_ld = convertir_numero(val)
                             curr = str(off.get("priceCurrency", "")).upper()
                             if curr == "PLN": precio_ld = round(precio_ld * TASA_PLN_A_EUR, 2)
-                            if 1 <= precio_ld <= 100000: return precio_ld
+                            if 0.10 <= precio_ld <= 100000: return precio_ld
                         except ValueError: pass
         except Exception: pass
 
@@ -494,14 +505,14 @@ def extraer_precio(texto, url=""):
     if m_meta:
         try:
             p = convertir_numero(m_meta.group(1))
-            if 1 <= p <= 100000: return p
+            if 0.10 <= p <= 100000: return p
         except ValueError: pass
 
     m_itemprop = re.search(r'<[^>]+itemprop=[\'"](?:price|lowPrice|highPrice)[\'"][^>]*content=[\'"]([^\'"]+)[\'"]', texto_limpio, re.IGNORECASE) or re.search(r'<[^>]+content=[\'"]([^\'"]+)[\'"][^>]*itemprop=[\'"](?:price|lowPrice|highPrice)[\'"]', texto_limpio, re.IGNORECASE)
     if m_itemprop:
         try:
             p = convertir_numero(m_itemprop.group(1))
-            if 1 <= p <= 100000: return p
+            if 0.10 <= p <= 100000: return p
         except ValueError: pass
 
     # 7. MediaMarkt, PcComponentes, Next.js y JSON de compra
@@ -509,21 +520,21 @@ def extraer_precio(texto, url=""):
     if m_mm:
         try:
             p = convertir_numero(m_mm.group(1))
-            if 1 <= p <= 100000: return p
+            if 0.10 <= p <= 100000: return p
         except ValueError: pass
 
     m_mf = re.search(r'<[^>]+class=[\'"][^\'"]*(?:\bpprice\b|\bivprice\b)[^\'"]*[\'"][^>]*>([^<]+)<', texto_limpio, re.IGNORECASE) or re.search(r'<span[^>]+id=[\'"][^\'"]*price[^\'"]*[\'"][^>]*>([^<]+)<', texto_limpio, re.IGNORECASE)
     if m_mf:
         try:
             p = convertir_numero(m_mf.group(1))
-            if 1 <= p <= 100000: return p
+            if 0.10 <= p <= 100000: return p
         except ValueError: pass
 
     json_price = re.search(r'[\'"](?:priceToPay|buyingPrice|priceAmount|currentPrice|salesPrice|amountInclusive|displayPrice)[\'"]\s*:\s*\{?[^}]*?[\'"]?(?:amount|value)?[\'"]?\s*:\s*[\'"]?([\d.,]+)[\'"]?', texto_limpio, re.IGNORECASE)
     if json_price:
         try:
             p = convertir_numero(json_price.group(1))
-            if 1 <= p <= 100000: return p
+            if 0.10 <= p <= 100000: return p
         except ValueError: pass
 
     m_next = re.search(r"""<script[^>]*id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>""", texto_limpio, re.DOTALL | re.IGNORECASE)
@@ -532,7 +543,7 @@ def extraer_precio(texto, url=""):
         if m_cash:
             try:
                 p = float(m_cash.group(1))
-                if 1 <= p <= 100000: return p
+                if 0.10 <= p <= 100000: return p
             except ValueError: pass
 
     # 8. FALLBACK GENERAL EN TEXTO VISIBLE (Eliminando scripts y estilos para no leer anuncios de JavaScript)
@@ -548,7 +559,7 @@ def extraer_precio(texto, url=""):
         for coincidencia in re.finditer(patron, texto_visible, re.IGNORECASE):
             try:
                 precio = convertir_numero(coincidencia.group(1))
-                if 1 <= precio <= 100000: return precio
+                if 0.10 <= precio <= 100000: return precio
             except ValueError: continue
     return None
 
@@ -581,7 +592,18 @@ def extraer_envio(texto, url=""):
 def extraer_capacidad(texto, unidad):
     texto = texto.lower()
     unidad = unidad.lower()
-    patrones = {"tb": r"(\d+(?:[.,]\d+)?)\s*tb", "gb": r"(\d+(?:[.,]\d+)?)\s*gb", "kg": r"(\d+(?:[.,]\d+)?)\s*kg"}
+    patrones = {
+        "tb": r"(\d+(?:[.,]\d+)?)\s*tb",
+        "gb": r"(\d+(?:[.,]\d+)?)\s*gb",
+        "kg": r"(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?)",
+        "g": r"(\d+(?:[.,]\d+)?)\s*(?:g|gr|grs|gramos?)\b",
+        "gr": r"(\d+(?:[.,]\d+)?)\s*(?:g|gr|grs|gramos?)\b",
+        "ml": r"(\d+(?:[.,]\d+)?)\s*(?:ml|cc)\b",
+        "cl": r"(\d+(?:[.,]\d+)?)\s*cl\b",
+        "l": r"(\d+(?:[.,]\d+)?)\s*(?:l|lt|litros?)\b",
+        "ud": r"(\d+)\s*(?:ud|uds|unidades?|latas?)\b",
+        "uds": r"(\d+)\s*(?:ud|uds|unidades?|latas?)\b",
+    }
     patron = patrones.get(unidad)
     if not patron: return None
     coincidencia = re.search(patron, texto)
@@ -638,6 +660,16 @@ def detectar_tienda_y_pais(url):
         if domain.endswith(".de"): return "MediaMarkt Alemania", "🇩🇪 Alemania", True
         return "MediaMarkt", "🇪🇸 España", False
     if "pccomponentes" in domain: return "PcComponentes", "🇪🇸 España", False
+    if "carrefour" in domain: return "Carrefour", "🇪🇸 España", False
+    if "alcampo" in domain: return "Alcampo", "🇪🇸 España", False
+    if "elcorteingles" in domain: return "El Corte Inglés", "🇪🇸 España", False
+    if "hipercor" in domain: return "Hipercor", "🇪🇸 España", False
+    if "dia.es" in domain: return "DIA", "🇪🇸 España", False
+    if "eroski" in domain: return "Eroski", "🇪🇸 España", False
+    if "consum" in domain: return "Consum", "🇪🇸 España", False
+    if "miravia" in domain: return "Miravia", "🇪🇸 España", False
+    if "gadisline" in domain: return "Gadis", "🇪🇸 España", False
+    if "condisline" in domain: return "Condis", "🇪🇸 España", False
     if domain.endswith((".co.uk", ".uk")) or "amazon.co.uk" in domain: return domain, "🇬🇧 Reino Unido (Fuera UE)", True
     if domain.endswith(".es"): return domain, "🇪🇸 España", False
     if domain.endswith(".de"): return domain, "🇩🇪 Alemania", True
@@ -722,15 +754,28 @@ def es_resultado_valido(producto, titulo, descripcion, precio, config, url=""):
     capacidad = producto.get("capacidad")
     unidad = producto.get("unidad_medida")
     if capacidad and unidad:
-        cap_str = f"{capacidad}{unidad}".lower()
-        cap_str_space = f"{capacidad} {unidad}".lower()
-        cap_str_dash = f"{capacidad}-{unidad}".lower()
-        cap_fr = f"{capacidad}to" if str(unidad).upper() == "TB" else (f"{capacidad}go" if str(unidad).upper() == "GB" else "")
-        cap_fr_space = f"{capacidad} to" if str(unidad).upper() == "TB" else (f"{capacidad} go" if str(unidad).upper() == "GB" else "")
-        cap_fr_dash = f"{capacidad}-to" if str(unidad).upper() == "TB" else (f"{capacidad}-go" if str(unidad).upper() == "GB" else "")
+        cap_val = float(capacidad)
+        cap_fmt = str(int(cap_val)) if cap_val.is_integer() else str(cap_val).replace(",", ".")
+        unidad_low = str(unidad).lower().strip()
+        variantes_unidad = [unidad_low]
+        if unidad_low == "tb":
+            variantes_unidad.append("to")
+        elif unidad_low == "gb":
+            variantes_unidad.append("go")
+        elif unidad_low in ("g", "gr"):
+            variantes_unidad.extend(["g", "gr", "grs", "gramos"])
+        elif unidad_low == "l":
+            variantes_unidad.extend(["lt", "litro", "litros"])
+        elif unidad_low == "ml":
+            variantes_unidad.append("cc")
+
+        variantes_cap = []
+        for u_var in dict.fromkeys(variantes_unidad):
+            variantes_cap.extend([f"{cap_fmt}{u_var}", f"{cap_fmt} {u_var}", f"{cap_fmt}-{u_var}"])
+
         busqueda_modelo = str(producto.get("busqueda", "")).lower()
         modelo_en_texto = bool(busqueda_modelo and len(busqueda_modelo) >= 5 and busqueda_modelo in texto)
-        coincide_cap = (cap_str in texto or cap_str_space in texto or cap_str_dash in texto or (cap_fr and (cap_fr in texto or cap_fr_space in texto or cap_fr_dash in texto)) or modelo_en_texto)
+        coincide_cap = any(v in texto for v in variantes_cap) or modelo_en_texto
         if not coincide_cap: return False
 
     precio_min = producto.get("precio_minimo_unidad")
@@ -741,9 +786,102 @@ def es_resultado_valido(producto, titulo, descripcion, precio, config, url=""):
     return True
 
 # ============================================================
+# EXTRACCION DE PROMOCIONES (2ª UNIDAD, CHEQUE REGALO, 3x2)
+# ============================================================
+def extraer_promocion(texto, url=""):
+    """Detecta promociones tipo '2ª unidad al X% en cheque regalo', '2ª unidad al X%', 'X% en cheque ahorro', '3x2', '2x1'."""
+    if not texto:
+        return None
+    texto_unescaped = html.unescape(texto)
+    # Limpiar scripts y estilos para analizar solo texto visible / metadatos
+    texto_sin_scripts = re.sub(r'<script\b[^<]*(?:(?!</script>)<[^<]*)*</script>', ' ', texto_unescaped, flags=re.IGNORECASE)
+    texto_sin_scripts = re.sub(r'<style\b[^<]*(?:(?!</style>)<[^<]*)*</style>', ' ', texto_sin_scripts, flags=re.IGNORECASE)
+    texto_visible = re.sub(r'<[^>]+>', ' ', texto_sin_scripts)
+    texto_visible = re.sub(r'\s+', ' ', texto_visible).strip()
+
+    # 1. Mitad / X% de la 2ª unidad como cheque regalo / cheque ahorro / vale / bono / cashback
+    patrones_2a_cheque = [
+        r'(?:2[ªa.]?|segunda)\s+unidad\s+(?:al\s+)?(\d{1,2})\s*%\s*(?:en\s+|como\s+)?(?:cheque\s*(?:regalo|ahorro)|vale|bono|tarjeta\s*regalo|cashback|reembolso|acumulable)',
+        r'(?:cheque\s*(?:regalo|ahorro)|vale|bono|cashback)\s*(?:de(?:l)?\s+)?(\d{1,2})\s*%\s*(?:en\s+)?(?:la\s+)?(?:2[ªa.]?|segunda)\s+unidad',
+        r'(\d{1,2})\s*%\s*(?:en\s+|como\s+)?(?:cheque\s*(?:regalo|ahorro)|vale|bono|cashback)\s*(?:en\s+)?(?:la\s+)?(?:2[ªa.]?|segunda)\s+unidad',
+    ]
+    for p in patrones_2a_cheque:
+        m = re.search(p, texto_visible, re.IGNORECASE)
+        if m:
+            pct = int(m.group(1))
+            if 10 <= pct <= 100:
+                return {
+                    "tipo": "segunda_unidad_cheque",
+                    "descuento_pct": pct,
+                    "es_cheque_regalo": True,
+                    "descripcion": f"2ª unidad {pct}% en cheque regalo",
+                }
+
+    if re.search(r'(?:mitad\s+de\s+la\s+(?:2[ªa.]?|segunda)\s+unidad|2[ªa.]?\s+unidad\s+a\s+la\s+mitad).{0,40}(?:cheque|vale|bono|regalo|ahorro)', texto_visible, re.IGNORECASE):
+        return {
+            "tipo": "segunda_unidad_cheque",
+            "descuento_pct": 50,
+            "es_cheque_regalo": True,
+            "descripcion": "2ª unidad 50% en cheque regalo",
+        }
+
+    # 2. 2ª unidad al X% directo (sin cheque regalo)
+    patrones_2a_directo = [
+        r'(?:2[ªa.]?|segunda)\s+unidad\s+(?:al\s+|con\s+(?:un\s+)?|-?\s*)(\d{1,2})\s*%',
+        r'(\d{1,2})\s*%\s*(?:de\s+)?(?:descuento|dto\.?)\s+en\s+(?:la\s+)?(?:2[ªa.]?|segunda)\s+unidad',
+    ]
+    for p in patrones_2a_directo:
+        m = re.search(p, texto_visible, re.IGNORECASE)
+        if m:
+            pct = int(m.group(1))
+            if 10 <= pct <= 100:
+                return {
+                    "tipo": "segunda_unidad_directo",
+                    "descuento_pct": pct,
+                    "es_cheque_regalo": False,
+                    "descripcion": f"2ª unidad al {pct}%",
+                }
+
+    # 3. X% en cheque regalo / ChequeAhorro directo por unidad
+    m_cheque_pct = re.search(
+        r'(?:acumula\s+)?(\d{1,2})\s*%\s*(?:en\s+|de\s+)?(?:tu\s+)?(?:cheque\s*(?:regalo|ahorro)|vale\s+descuento|cashback)\b',
+        texto_visible,
+        re.IGNORECASE,
+    )
+    if m_cheque_pct:
+        pct = int(m_cheque_pct.group(1))
+        if 5 <= pct <= 90:
+            return {
+                "tipo": "cheque_porcentaje",
+                "descuento_pct": pct,
+                "es_cheque_regalo": True,
+                "descripcion": f"{pct}% en cheque regalo",
+            }
+
+    # 4. Multipack 3x2 / 2x1
+    if re.search(r'\b3\s*x\s*2\b', texto_visible, re.IGNORECASE):
+        return {
+            "tipo": "multipack_nxm",
+            "lleva": 3,
+            "paga": 2,
+            "es_cheque_regalo": False,
+            "descripcion": "Oferta 3x2 (lleva 3, paga 2)",
+        }
+    if re.search(r'\b2\s*x\s*1\b', texto_visible, re.IGNORECASE):
+        return {
+            "tipo": "multipack_nxm",
+            "lleva": 2,
+            "paga": 1,
+            "es_cheque_regalo": False,
+            "descripcion": "Oferta 2x1 (lleva 2, paga 1)",
+        }
+
+    return None
+
+# ============================================================
 # CALCULO DE COSTES Y EVALUACION DE CRITERIOS
 # ============================================================
-def calcular_costes(producto, precio, envio, config, es_internacional=False, url=""):
+def calcular_costes(producto, precio, envio, config, es_internacional=False, url="", promo_info=None):
     cantidad = int(producto.get("cantidad", 1))
     incluir_envio = config.get("incluir_envio", True)
     envio_por_defecto = config.get("envio_por_defecto", 4.50)
@@ -769,13 +907,66 @@ def calcular_costes(producto, precio, envio, config, es_internacional=False, url
         else:
             coste_envio = 0.0
             origen_envio = "Desconocido"
+
     if es_c2c:
         total_pedido = precio + coste_envio
         total_unidad = total_pedido
-    else:
-        total_pedido = (precio * cantidad) + coste_envio
-        total_unidad = total_pedido / cantidad
-    return {"precio_base": precio, "envio": envio, "envio_conocido": envio_conocido, "es_internacional": es_internacional, "es_c2c": es_c2c, "coste_envio_aplicado": coste_envio, "origen_envio": origen_envio, "cantidad": 1 if es_c2c else cantidad, "total_unidad": total_unidad, "total_pedido": total_pedido}
+        return {
+            "precio_base": precio, "envio": envio, "envio_conocido": envio_conocido,
+            "es_internacional": es_internacional, "es_c2c": True,
+            "coste_envio_aplicado": coste_envio, "origen_envio": origen_envio,
+            "cantidad": 1, "total_unidad": total_unidad, "total_pedido": total_pedido,
+            "total_a_pagar_hoy": total_pedido, "cheque_regalo": 0.0, "promo_info": None,
+        }
+
+    cantidad_efectiva = cantidad
+    subtotal = precio * cantidad_efectiva
+    descuento_directo = 0.0
+    cheque_regalo = 0.0
+    promo_aplicada = None
+
+    if promo_info and isinstance(promo_info, dict):
+        tipo_p = promo_info.get("tipo")
+        if tipo_p in ("segunda_unidad_cheque", "segunda_unidad_directo"):
+            cantidad_efectiva = max(cantidad, 2)
+            subtotal = precio * cantidad_efectiva
+            pares = cantidad_efectiva // 2
+            pct = float(promo_info.get("descuento_pct", 0))
+            ahorro = pares * precio * (pct / 100.0)
+            if promo_info.get("es_cheque_regalo"):
+                cheque_regalo = ahorro
+            else:
+                descuento_directo = ahorro
+            promo_aplicada = promo_info
+        elif tipo_p == "cheque_porcentaje":
+            pct = float(promo_info.get("descuento_pct", 0))
+            cheque_regalo = subtotal * (pct / 100.0)
+            promo_aplicada = promo_info
+        elif tipo_p == "multipack_nxm":
+            lleva = int(promo_info.get("lleva", 1))
+            paga = int(promo_info.get("paga", lleva))
+            if lleva > 1 and paga < lleva:
+                cantidad_efectiva = max(cantidad, lleva)
+                subtotal = precio * cantidad_efectiva
+                packs = cantidad_efectiva // lleva
+                resto = cantidad_efectiva % lleva
+                unidades_pagadas = (packs * paga) + resto
+                descuento_directo = (cantidad_efectiva - unidades_pagadas) * precio
+                promo_aplicada = promo_info
+
+    total_a_pagar_hoy = (subtotal - descuento_directo) + coste_envio
+    aplicar_cheque = config.get("aplicar_cheque_regalo_en_objetivo", True)
+    total_pedido = total_a_pagar_hoy - cheque_regalo if (aplicar_cheque and cheque_regalo > 0) else total_a_pagar_hoy
+    total_unidad = total_pedido / cantidad_efectiva
+
+    return {
+        "precio_base": precio, "envio": envio, "envio_conocido": envio_conocido,
+        "es_internacional": es_internacional, "es_c2c": False,
+        "coste_envio_aplicado": coste_envio, "origen_envio": origen_envio,
+        "cantidad": cantidad_efectiva, "total_unidad": total_unidad, "total_pedido": total_pedido,
+        "total_a_pagar_hoy": total_a_pagar_hoy, "cheque_regalo": cheque_regalo,
+        "descuento_directo": descuento_directo, "promo_info": promo_aplicada,
+    }
 
 def calcular_precio_medida(producto, total_unidad):
     limite = producto.get("precio_maximo_por_unidad_medida")
@@ -876,7 +1067,14 @@ def crear_mensaje(producto, oferta, evaluacion, bajada=False):
     if amz.get("cupon"):
         mensaje += f"🎟️ Cupón disponible en ficha: {amz['cupon']}\n"
 
-    mensaje += f"🚚 Gastos de envío a España: {evaluacion['origen_envio']}\n💰 Total unidad (con envío): {evaluacion['total_unidad']:.2f} {moneda}\n🔢 Cantidad pedido: {evaluacion['cantidad']}\n🧾 Total pedido (con envío): {evaluacion['total_pedido']:.2f} {moneda}\n"
+    mensaje += f"🚚 Gastos de envío a España: {evaluacion['origen_envio']}\n"
+    promo = evaluacion.get("promo_info")
+    if promo:
+        mensaje += f"🎁 Promoción detectada: {promo['descripcion']}\n"
+        if evaluacion.get("cheque_regalo", 0) > 0:
+            mensaje += f"💳 Total a pagar en caja (con envío): {evaluacion['total_a_pagar_hoy']:.2f} {moneda}\n"
+            mensaje += f"🎟️ Cheque regalo a recibir: -{evaluacion['cheque_regalo']:.2f} {moneda} (para futuras compras)\n"
+    mensaje += f"💰 Total unidad (con envío): {evaluacion['total_unidad']:.2f} {moneda}\n🔢 Cantidad pedido: {evaluacion['cantidad']}\n🧾 Total pedido efectivo (con envío): {evaluacion['total_pedido']:.2f} {moneda}\n"
     if evaluacion["precio_medida"] is not None:
         mensaje += f"📊 Coste por {producto.get('unidad_medida', '')}: {evaluacion['precio_medida']:.2f} {moneda}/{producto.get('unidad_medida', '')}\n"
     if evaluacion["es_internacional"]: mensaje += "\nℹ️ Tienda europea con envío a España. Verifica el importe final en el carrito.\n"
@@ -890,7 +1088,7 @@ def clave_oferta(producto, oferta):
     return hashlib.sha256(f"{producto['id']}|{oferta['url']}".encode("utf-8")).hexdigest()
 
 def procesar_oferta(producto, oferta, config, estado):
-    costes = calcular_costes(producto, oferta["precio"], oferta["envio"], config, es_internacional=oferta["es_internacional"], url=oferta["url"])
+    costes = calcular_costes(producto, oferta["precio"], oferta["envio"], config, es_internacional=oferta["es_internacional"], url=oferta["url"], promo_info=oferta.get("promo_info"))
     precio_medida = calcular_precio_medida(producto, costes["total_unidad"])
     evaluacion = evaluar_oferta(producto, costes, precio_medida, config)
     guardar_historico(producto, oferta, evaluacion)
@@ -956,6 +1154,15 @@ def procesar_oferta(producto, oferta, config, estado):
 # ============================================================
 # GENERACION DE CONSULTAS Y BUSQUEDA
 # ============================================================
+def es_producto_alimentacion(producto):
+    cat = str(producto.get("categoria", "")).strip().lower()
+    if cat == "alimentacion":
+        return True
+    if cat in ("tecnologia", "electronica"):
+        return False
+    unidad = str(producto.get("unidad_medida") or "").strip().lower()
+    return unidad in UNIDADES_ALIMENTACION
+
 def generar_consultas(producto, config):
     busqueda = producto.get("busqueda", "").strip()
     buscar_europa = config.get("solo_union_europea", True)
@@ -966,17 +1173,38 @@ def generar_consultas(producto, config):
     termino = re.sub(r'\s+', ' ', termino)
     termino_c2c = termino
 
-    # Consultas más simples y efectivas para DuckDuckGo
-    if buscar_europa:
-        consultas.append((f'{termino} site:amazon.de OR site:amazon.it OR site:amazon.es', "es-es"))
-        consultas.append((f'{termino} site:idealo.de OR site:idealo.es OR site:geizhals.de OR site:guenstiger.de', "es-es"))
-        consultas.append((f'{termino} site:pccomponentes.com OR site:mediamarkt.es OR site:mediamarkt.de', "es-es"))
-    
-    if config.get("incluir_wallapop_vinted", True):
-        consultas.append((f'{termino_c2c} site:wallapop.com OR site:vinted.es -vendido -reservado', "es-es"))
-    
-    # Consulta general de respaldo
-    consultas.append((f'{termino} precio OR price OR preis', "es-es"))
+    sitios_custom = producto.get("sitios_busqueda")
+    if isinstance(sitios_custom, list) and sitios_custom:
+        for i in range(0, len(sitios_custom), 4):
+            bloque = " OR ".join(f"site:{s.strip()}" for s in sitios_custom[i:i+4] if str(s).strip())
+            if bloque:
+                consultas.append((f'{termino} {bloque}', "es-es"))
+        consultas.append((f'{termino} precio OR oferta', "es-es"))
+        vistos = set()
+        return [(c, reg) for c, reg in consultas if c not in vistos and not vistos.add(c)]
+
+    es_alim = es_producto_alimentacion(producto) and config.get("incluir_alimentacion", True)
+
+    if es_alim:
+        consultas.append((f'{termino} site:amazon.es', "es-es"))
+        tiendas_alim = config.get("tiendas_alimentacion") or TIENDAS_ALIMENTACION_DEFECTO
+        for i in range(0, len(tiendas_alim), 4):
+            bloque = " OR ".join(f"site:{t.strip()}" for t in tiendas_alim[i:i+4] if str(t).strip())
+            if bloque:
+                consultas.append((f'{termino} {bloque}', "es-es"))
+        consultas.append((f'{termino} precio OR oferta', "es-es"))
+    else:
+        # Consultas más simples y efectivas para DuckDuckGo
+        if buscar_europa:
+            consultas.append((f'{termino} site:amazon.de OR site:amazon.it OR site:amazon.es', "es-es"))
+            consultas.append((f'{termino} site:idealo.de OR site:idealo.es OR site:geizhals.de OR site:guenstiger.de', "es-es"))
+            consultas.append((f'{termino} site:pccomponentes.com OR site:mediamarkt.es OR site:mediamarkt.de', "es-es"))
+        
+        if config.get("incluir_wallapop_vinted", True):
+            consultas.append((f'{termino_c2c} site:wallapop.com OR site:vinted.es -vendido -reservado', "es-es"))
+        
+        # Consulta general de respaldo
+        consultas.append((f'{termino} precio OR price OR preis', "es-es"))
 
     vistos = set()
     return [(c, reg) for c, reg in consultas if c not in vistos and not vistos.add(c)]
@@ -1169,6 +1397,7 @@ def _construir_oferta(producto, url, titulo, texto_html, precio):
         "titulo": titulo or producto["nombre"],
         "condicion": detectar_condicion(url, titulo or "", texto_html),
         "amazon_info": extraer_detalles_amazon(texto_html, url, precio),
+        "promo_info": extraer_promocion(texto_html, url),
     }
 
 async def consultar_url_async(url, producto, config, browser_mgr, semaphore):

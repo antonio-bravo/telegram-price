@@ -45,7 +45,7 @@ TERMINOS_EXCLUSION_DEFECTO = [
 
 TIENDAS_ALIMENTACION_DEFECTO = [
     "carrefour.es", "alcampo.es", "elcorteingles.es", "hipercor.es",
-    "dia.es", "eroski.es", "consum.es", "miravia.es",
+    "makro.es", "dia.es", "eroski.es", "consum.es", "miravia.es",
     "gadisline.com", "condisline.com"
 ]
 
@@ -466,6 +466,8 @@ def extraer_precio(texto, url=""):
     texto_limpio = re.sub(rf"\b\d+\s*(?:cuotas?|plazos?|meses)\s*(?:de)?\s*\d+(?:[.,]\d+)?\s*{moneda}(?!\w)", "", texto_limpio, flags=re.IGNORECASE)
     texto_limpio = re.sub(rf"\b(?:ahorra|ahorro|descuento|rebaja|save|rabatt|remise|économisez)\s*(?:de|hasta|up to|jusqu'à)?\s*\d+(?:[.,]\d+)?\s*{moneda}(?!\w)", "", texto_limpio, flags=re.IGNORECASE)
     texto_limpio = re.sub(rf"\b(?:antes|pvp|precio anterior|precio recomendado|was|statt|au lieu de)\s*:\s*\d+(?:[.,]\d+)?\s*{moneda}(?!\w)", "", texto_limpio, flags=re.IGNORECASE)
+    texto_limpio = re.sub(rf"\d+(?:[.,]\d+)?\s*{moneda}\s*/\s*(?:kg|kilo|g|gr|100\s*g|l|litro|ml|100\s*ml|ud|unidad)\b", "", texto_limpio, flags=re.IGNORECASE)
+    texto_limpio = re.sub(rf"\b(?:env[ií]o\s+gratis|pedido\s+m[ií]nimo|compra\s+m[ií]nima|a\s+partir\s+de|desde)\s+(?:de\s+)?\d+(?:[.,]\d+)?\s*{moneda}(?!\w)", "", texto_limpio, flags=re.IGNORECASE)
 
     # 5. JSON-LD estructurado
     for m in re.finditer(r'<script[^>]*type=[\'"]application/ld\+json[\'"][^>]*>(.*?)</script>', texto_limpio, re.DOTALL | re.IGNORECASE):
@@ -614,6 +616,66 @@ def extraer_capacidad(texto, unidad):
     try: return convertir_numero(coincidencia.group(1))
     except ValueError: return None
 
+_FACTORES_MASA_A_G = {"g": 1.0, "gr": 1.0, "grs": 1.0, "gramo": 1.0, "gramos": 1.0, "kg": 1000.0, "kilo": 1000.0, "kilos": 1000.0}
+_FACTORES_VOL_A_ML = {"ml": 1.0, "cc": 1.0, "cl": 10.0, "l": 1000.0, "lt": 1000.0, "litro": 1000.0, "litros": 1000.0}
+
+def _convertir_medida(valor, u_origen, u_destino):
+    u_o = str(u_origen).lower().strip()
+    u_d = str(u_destino).lower().strip()
+    if u_o in _FACTORES_MASA_A_G and u_d in _FACTORES_MASA_A_G:
+        return valor * _FACTORES_MASA_A_G[u_o] / _FACTORES_MASA_A_G[u_d]
+    if u_o in _FACTORES_VOL_A_ML and u_d in _FACTORES_VOL_A_ML:
+        return valor * _FACTORES_VOL_A_ML[u_o] / _FACTORES_VOL_A_ML[u_d]
+    if u_o == u_d:
+        return valor
+    return None
+
+def extraer_formato_oferta(texto, unidad_objetivo):
+    """Extrae el peso/volumen total real de una oferta (incluyendo multipacks como 3 x 82 g)."""
+    if not texto or not unidad_objetivo:
+        return None
+    u_dest = str(unidad_objetivo).lower().strip()
+    if u_dest not in _FACTORES_MASA_A_G and u_dest not in _FACTORES_VOL_A_ML:
+        return None
+
+    # Limpiar precios unitarios tipo '42,68 €/kg' o '/100g' para no confundirlos con el formato
+    limpio = re.sub(r'(?:€|eur(?:os)?)\s*/\s*\d*\s*(?:kg|kilos?|g|gr|grs|ml|cl|l|lt|litros?)\b', ' ', texto, flags=re.IGNORECASE)
+    limpio = re.sub(r'/\s*(?:100\s*g|100\s*ml|kg|g|l|ml)\b', ' ', limpio, flags=re.IGNORECASE)
+
+    u_pat = r'(kg|kilos?|g|gr|grs|gramos?|ml|cc|cl|l|lt|litros?)'
+    m_multi = re.search(rf'\b(\d{{1,2}})\s*[xX×]\s*(\d+(?:[.,]\d+)?)\s*{u_pat}\b', limpio, re.IGNORECASE)
+    if m_multi:
+        try:
+            uds = int(m_multi.group(1))
+            tam = convertir_numero(m_multi.group(2))
+            u_orig = m_multi.group(3).lower()
+            conv = _convertir_medida(tam, u_orig, u_dest)
+            if conv and 1 <= uds <= 48 and conv > 0:
+                total = uds * conv
+                return {
+                    "cantidad_medida": total,
+                    "unidad": u_dest,
+                    "descripcion_formato": f"{uds} x {tam:g} {u_orig} ({total:g} {u_dest})",
+                }
+        except ValueError:
+            pass
+
+    m_single = re.search(rf'\b(\d+(?:[.,]\d+)?)\s*{u_pat}\b', limpio, re.IGNORECASE)
+    if m_single:
+        try:
+            tam = convertir_numero(m_single.group(1))
+            u_orig = m_single.group(2).lower()
+            conv = _convertir_medida(tam, u_orig, u_dest)
+            if conv and conv > 0:
+                return {
+                    "cantidad_medida": conv,
+                    "unidad": u_dest,
+                    "descripcion_formato": f"{tam:g} {u_orig}" if u_orig == u_dest else f"{tam:g} {u_orig} ({conv:g} {u_dest})",
+                }
+        except ValueError:
+            pass
+    return None
+
 # ============================================================
 # PAISES Y TIENDAS DE LA UNION EUROPEA
 # ============================================================
@@ -667,6 +729,7 @@ def detectar_tienda_y_pais(url):
     if "alcampo" in domain: return "Alcampo", "🇪🇸 España", False
     if "elcorteingles" in domain: return "El Corte Inglés", "🇪🇸 España", False
     if "hipercor" in domain: return "Hipercor", "🇪🇸 España", False
+    if "makro" in domain: return "Makro", "🇪🇸 España", False
     if "dia.es" in domain: return "DIA", "🇪🇸 España", False
     if "eroski" in domain: return "Eroski", "🇪🇸 España", False
     if "consum" in domain: return "Consum", "🇪🇸 España", False
@@ -725,21 +788,31 @@ def es_resultado_valido(producto, titulo, descripcion, precio, config, url=""):
                 if re.search(r'\b' + re.escape(term_clean) + r'\b', texto):
                     return False
 
-    texto_raw = f"{titulo} {url}".replace(",", ".")
+    texto_raw = f"{titulo} {descripcion} {url}".replace(",", ".")
     texto_titulo_url = normalizar_texto(texto_raw)
     texto_norm = re.sub(r'[^a-z0-9]', '', texto_titulo_url)
 
     requeridos = producto.get("terminos_requeridos")
-    if requeridos:
-        tokens_a_validar = [str(r) for r in requeridos]
-    else:
-        tokens_a_validar = producto.get("busqueda", "").split()
+    permitir_otros = bool(producto.get("permitir_otros_formatos", False))
+    capacidad = producto.get("capacidad")
+    unidad = producto.get("unidad_medida")
+
+    tokens_a_validar = [str(r) for r in requeridos] if requeridos else producto.get("busqueda", "").split()
+
+    # Si permite otros formatos (ej. alimentacion por €/kg), ignorar el token del formato en la validacion estricta
+    cap_tokens_ignorar = set()
+    if permitir_otros and capacidad and unidad:
+        cap_val = float(capacidad)
+        cap_fmt = str(int(cap_val)) if cap_val.is_integer() else str(cap_val).replace(",", ".")
+        u_low = str(unidad).lower().strip()
+        for u_v in ({u_low, "g", "gr", "grs", "gramos"} if u_low in ("g", "gr") else {u_low}):
+            cap_tokens_ignorar.update({f"{cap_fmt}{u_v}", f"{cap_fmt}", u_v})
 
     stopwords_cortas = {"de", "del", "en", "el", "la", "los", "las", "un", "una", "al", "da", "di", "in", "of", "for", "with", "to", "at", "zu", "im", "am", "und", "y", "e", "-", "/", "&", "+"}
 
     for token in tokens_a_validar:
         token_clean = normalizar_texto(token).strip()
-        if not token_clean or token_clean in stopwords_cortas:
+        if not token_clean or token_clean in stopwords_cortas or token_clean in cap_tokens_ignorar:
             continue
         token_norm = re.sub(r'[^a-z0-9]', '', token_clean)
         modelo_base = token_clean.split("-")[0]
@@ -756,7 +829,7 @@ def es_resultado_valido(producto, titulo, descripcion, precio, config, url=""):
 
     capacidad = producto.get("capacidad")
     unidad = producto.get("unidad_medida")
-    if capacidad and unidad:
+    if capacidad and unidad and not permitir_otros:
         cap_val = float(capacidad)
         cap_fmt = str(int(cap_val)) if cap_val.is_integer() else str(cap_val).replace(",", ".")
         unidad_low = str(unidad).lower().strip()
@@ -981,17 +1054,28 @@ def calcular_precio_medida(producto, total_unidad):
     if not capacidad or capacidad <= 0: return None
     return total_unidad / float(capacidad)
 
-def evaluar_oferta(producto, costes, precio_medida, config):
+def evaluar_oferta(producto, costes, precio_medida, config, formato_detectado=None):
     incluir_envio = config.get("incluir_envio", True)
     exigir_confirmado = config.get("exigir_envio_confirmado", False)
     if incluir_envio and exigir_confirmado and not costes["envio_conocido"]:
-        return {"cumple": False, "motivo_descarte": "Gastos de envío no confirmados en el texto", "precio_medida": precio_medida, **costes}
+        return {"cumple": False, "motivo_descarte": "Gastos de envío no confirmados en el texto", "precio_medida": precio_medida, "formato_detectado": formato_detectado, "precio_equivalente_ref": None, **costes}
+
+    permitir_otros = bool(producto.get("permitir_otros_formatos", False))
+    capacidad_ref = producto.get("capacidad")
+    precio_equivalente_ref = None
+    if permitir_otros and capacidad_ref and formato_detectado and formato_detectado.get("cantidad_medida", 0) > 0:
+        precio_equivalente_ref = (costes["total_unidad"] / float(formato_detectado["cantidad_medida"])) * float(capacidad_ref)
+        if precio_medida is None:
+            precio_medida = costes["total_unidad"] / float(formato_detectado["cantidad_medida"])
+
     criterios_definidos = 0
     criterios_cumplidos = 0
     max_unidad = producto.get("precio_maximo_unidad")
     if max_unidad is not None:
         criterios_definidos += 1
-        if costes["total_unidad"] <= float(max_unidad): criterios_cumplidos += 1
+        valor_comparar = precio_equivalente_ref if precio_equivalente_ref is not None else costes["total_unidad"]
+        if valor_comparar <= float(max_unidad):
+            criterios_cumplidos += 1
     max_pedido = producto.get("precio_maximo_pedido")
     if max_pedido is not None:
         criterios_definidos += 1
@@ -1001,7 +1085,7 @@ def evaluar_oferta(producto, costes, precio_medida, config):
         criterios_definidos += 1
         if precio_medida is not None and precio_medida <= float(max_medida): criterios_cumplidos += 1
     cumple = (criterios_definidos > 0) and (criterios_cumplidos == criterios_definidos)
-    return {"cumple": cumple, "motivo_descarte": None if cumple else "No cumple los límites de precio definidos", "precio_medida": precio_medida, **costes}
+    return {"cumple": cumple, "motivo_descarte": None if cumple else "No cumple los límites de precio definidos", "precio_medida": precio_medida, "formato_detectado": formato_detectado, "precio_equivalente_ref": precio_equivalente_ref, **costes}
 
 # ============================================================
 # HISTORICO CSV Y TELEGRAM
@@ -1078,8 +1162,19 @@ def crear_mensaje(producto, oferta, evaluacion, bajada=False):
             mensaje += f"💳 Total a pagar en caja (con envío): {evaluacion['total_a_pagar_hoy']:.2f} {moneda}\n"
             mensaje += f"🎟️ Cheque regalo a recibir: -{evaluacion['cheque_regalo']:.2f} {moneda} (para futuras compras)\n"
     mensaje += f"💰 Total unidad (con envío): {evaluacion['total_unidad']:.2f} {moneda}\n🔢 Cantidad pedido: {evaluacion['cantidad']}\n🧾 Total pedido efectivo (con envío): {evaluacion['total_pedido']:.2f} {moneda}\n"
+    fmt = evaluacion.get("formato_detectado")
+    if fmt:
+        mensaje += f"📐 Formato detectado: {fmt['descripcion_formato']}\n"
+    if evaluacion.get("precio_equivalente_ref") is not None and producto.get("capacidad"):
+        cap_r = float(producto["capacidad"])
+        cap_txt = str(int(cap_r)) if cap_r.is_integer() else f"{cap_r:g}"
+        mensaje += f"⚖️ Equivalente a {cap_txt}{producto.get('unidad_medida', '')}: {evaluacion['precio_equivalente_ref']:.2f} {moneda}\n"
     if evaluacion["precio_medida"] is not None:
-        mensaje += f"📊 Coste por {producto.get('unidad_medida', '')}: {evaluacion['precio_medida']:.2f} {moneda}/{producto.get('unidad_medida', '')}\n"
+        u_med = str(producto.get('unidad_medida', '')).lower()
+        if u_med in ("g", "gr") and evaluacion["precio_medida"] < 1.0:
+            mensaje += f"📊 Coste por kg: {evaluacion['precio_medida'] * 1000:.2f} {moneda}/kg\n"
+        else:
+            mensaje += f"📊 Coste por {producto.get('unidad_medida', '')}: {evaluacion['precio_medida']:.2f} {moneda}/{producto.get('unidad_medida', '')}\n"
     if evaluacion["es_internacional"]: mensaje += "\nℹ️ Tienda europea con envío a España. Verifica el importe final en el carrito.\n"
     elif not evaluacion["envio_conocido"]: mensaje += "\n⚠️ Gastos de envío estimados. Verifica antes de comprar.\n"
     mensaje += f"\n🔗 ENLACE A LA OFERTA:\n{oferta['url']}"
@@ -1093,7 +1188,7 @@ def clave_oferta(producto, oferta):
 def procesar_oferta(producto, oferta, config, estado):
     costes = calcular_costes(producto, oferta["precio"], oferta["envio"], config, es_internacional=oferta["es_internacional"], url=oferta["url"], promo_info=oferta.get("promo_info"))
     precio_medida = calcular_precio_medida(producto, costes["total_unidad"])
-    evaluacion = evaluar_oferta(producto, costes, precio_medida, config)
+    evaluacion = evaluar_oferta(producto, costes, precio_medida, config, formato_detectado=oferta.get("formato_detectado"))
     guardar_historico(producto, oferta, evaluacion)
     clave = clave_oferta(producto, oferta)
     ofertas_guardadas = estado.setdefault("ofertas", {})
@@ -1189,13 +1284,24 @@ def generar_consultas(producto, config):
     es_alim = es_producto_alimentacion(producto) and config.get("incluir_alimentacion", True)
 
     if es_alim:
-        consultas.append((f'{termino} site:amazon.es', "es-es"))
+        termino_busqueda = termino
+        if producto.get("permitir_otros_formatos") and producto.get("capacidad") and producto.get("unidad_medida"):
+            cap_v = float(producto["capacidad"])
+            cap_s = str(int(cap_v)) if cap_v.is_integer() else str(cap_v)
+            u_s = re.escape(str(producto["unidad_medida"]).strip())
+            termino_busqueda = re.sub(rf'\b{re.escape(cap_s)}\s*(?:{u_s}|gr|grs|gramos?)\b', '', termino, flags=re.IGNORECASE)
+            termino_busqueda = re.sub(r'\s+', ' ', termino_busqueda).strip() or termino
+
+        termino_espaciado = re.sub(r'(\d+)\s*(g|gr|kg|ml|cl|l)\b', r'\1 \2', termino_busqueda, flags=re.IGNORECASE)
+        consultas.append((f'{termino_busqueda} precio OR oferta', "es-es"))
+        if termino_espaciado.lower() != termino_busqueda.lower():
+            consultas.append((f'{termino_espaciado} comprar OR oferta', "es-es"))
+        consultas.append((f'{termino_busqueda} site:amazon.es', "es-es"))
         tiendas_alim = config.get("tiendas_alimentacion") or TIENDAS_ALIMENTACION_DEFECTO
         for i in range(0, len(tiendas_alim), 4):
             bloque = " OR ".join(f"site:{t.strip()}" for t in tiendas_alim[i:i+4] if str(t).strip())
             if bloque:
-                consultas.append((f'{termino} {bloque}', "es-es"))
-        consultas.append((f'{termino} precio OR oferta', "es-es"))
+                consultas.append((f'{termino_espaciado} {bloque}', "es-es"))
     else:
         # Consultas más simples y efectivas para DuckDuckGo
         if buscar_europa:
@@ -1401,8 +1507,22 @@ class BrowserManager:
             finally:
                 await context.close()
 
+def _extraer_resumen_visible(texto_html, limite=1500):
+    if not texto_html:
+        return ""
+    sin_js = re.sub(r'<script\b[^<]*(?:(?!</script>)<[^<]*)*</script>', ' ', texto_html, flags=re.IGNORECASE)
+    sin_js = re.sub(r'<style\b[^<]*(?:(?!</style>)<[^<]*)*</style>', ' ', sin_js, flags=re.IGNORECASE)
+    h1_txt = " ".join(re.findall(r'<h1[^>]*>(.*?)</h1>', sin_js, flags=re.IGNORECASE | re.DOTALL))
+    h1_txt = re.sub(r'<[^>]+>', ' ', html.unescape(h1_txt))
+    cuerpo = re.sub(r'<[^>]+>', ' ', html.unescape(sin_js))
+    cuerpo = re.sub(r'\s+', ' ', f"{h1_txt} {cuerpo}").strip()
+    return cuerpo[:limite]
+
 def _construir_oferta(producto, url, titulo, texto_html, precio):
     tienda_nombre, pais, es_inter = detectar_tienda_y_pais(url)
+    resumen = _extraer_resumen_visible(texto_html)
+    u_med = producto.get("unidad_medida")
+    formato_detectado = extraer_formato_oferta(titulo or "", u_med) or extraer_formato_oferta(resumen, u_med)
     return {
         "producto_id": producto["id"],
         "producto": producto["nombre"],
@@ -1414,6 +1534,8 @@ def _construir_oferta(producto, url, titulo, texto_html, precio):
         "envio": extraer_envio(texto_html, url),
         "url": url,
         "titulo": titulo or producto["nombre"],
+        "descripcion": resumen,
+        "formato_detectado": formato_detectado,
         "condicion": detectar_condicion(url, titulo or "", texto_html),
         "amazon_info": extraer_detalles_amazon(texto_html, url, precio),
         "promo_info": extraer_promocion(texto_html, url),
@@ -1581,7 +1703,7 @@ async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg
                     resultados_ddg = await asyncio.gather(*tasks_ddg, return_exceptions=True)
                     for res in resultados_ddg:
                         if isinstance(res, dict) and res:
-                            if es_resultado_valido(producto, res["titulo"], "", res["precio"], config, res["url"]):
+                            if es_resultado_valido(producto, res["titulo"], res.get("descripcion", ""), res["precio"], config, res["url"]):
                                 print(f"   🎯 Oferta válida [{producto['nombre']}]: {res['precio']:.2f} € en {res['tienda_nombre']} -> {res['titulo'][:60]}")
                                 resultados.append(res)
                             else:

@@ -782,8 +782,18 @@ HTML_PAGE = """<!DOCTYPE html>
               <option value="kg">kg</option>
               <option value="g">g</option>
               <option value="l">l</option>
+              <option value="cl">cl</option>
+              <option value="ml">ml</option>
+              <option value="uds">uds</option>
             </select>
           </div>
+        </div>
+
+        <div class="form-group">
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 6px;">
+            <input type="checkbox" id="inp-otros-formatos">
+            <span>Permitir otros formatos / packs (comparar por €/peso o volumen equivalente)</span>
+          </label>
         </div>
 
         <div class="form-group">
@@ -865,7 +875,7 @@ HTML_PAGE = """<!DOCTYPE html>
               </div>
               <div class="meta-box">
                 <span class="lbl">Cantidad / Tamaño</span>
-                <span class="val">${p.cantidad || 1} un. ${p.capacidad ? `(${p.capacidad} ${p.unidad_medida || ''})` : ''}</span>
+                <span class="val">${p.cantidad || 1} un. ${p.capacidad ? `(${p.capacidad} ${p.unidad_medida || ''}${p.permitir_otros_formatos ? ' · +formatos' : ''})` : ''}</span>
               </div>
             </div>
           </div>
@@ -923,6 +933,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('prod-idx').value = "-1";
       document.getElementById('modal-producto-title').innerText = "Añadir Producto";
       document.getElementById('form-producto').reset();
+      document.getElementById('inp-otros-formatos').checked = false;
       document.getElementById('inp-activo').checked = true;
       document.getElementById('modal-producto').style.display = 'flex';
     }
@@ -938,6 +949,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('inp-cantidad').value = p.cantidad || 1;
       document.getElementById('inp-capacidad').value = p.capacidad || '';
       document.getElementById('inp-unidad').value = p.unidad_medida || '';
+      document.getElementById('inp-otros-formatos').checked = Boolean(p.permitir_otros_formatos);
       document.getElementById('inp-activo').checked = p.activo !== false;
       document.getElementById('modal-producto').style.display = 'flex';
     }
@@ -949,16 +961,19 @@ HTML_PAGE = """<!DOCTYPE html>
     async function guardarProducto(e) {
       e.preventDefault();
       const idx = parseInt(document.getElementById('prod-idx').value);
+      const anterior = (idx >= 0 && CONFIG_ACTUAL.productos && CONFIG_ACTUAL.productos[idx]) ? CONFIG_ACTUAL.productos[idx] : {};
       const prod = {
+        ...anterior,
         id: document.getElementById('inp-id').value.trim(),
         nombre: document.getElementById('inp-nombre').value.trim(),
         busqueda: document.getElementById('inp-busqueda').value.trim(),
         precio_maximo_unidad: parseFloat(document.getElementById('inp-precio-max').value) || null,
-        precio_maximo_pedido: null,
-        precio_maximo_por_unidad_medida: null,
+        precio_maximo_pedido: anterior.precio_maximo_pedido ?? null,
+        precio_maximo_por_unidad_medida: anterior.precio_maximo_por_unidad_medida ?? null,
         cantidad: parseInt(document.getElementById('inp-cantidad').value) || 1,
         capacidad: parseFloat(document.getElementById('inp-capacidad').value) || null,
         unidad_medida: document.getElementById('inp-unidad').value || null,
+        permitir_otros_formatos: document.getElementById('inp-otros-formatos').checked,
         activo: document.getElementById('inp-activo').checked
       };
 

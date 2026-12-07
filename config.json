@@ -83,6 +83,7 @@
       "cantidad": 1,
       "capacidad": 82,
       "unidad_medida": "g",
+      "permitir_otros_formatos": true,
       "activo": true
     }
   ]

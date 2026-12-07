@@ -549,6 +549,13 @@ def extraer_precio(texto, url=""):
             if 0.10 <= p <= 100000: return p
         except ValueError: pass
 
+    m_ga4 = re.search(r'["\']ecommerce["\']\s*:\s*\{.{0,400}?["\']price["\']\s*:\s*([\d.]+)', texto_limpio, re.DOTALL | re.IGNORECASE)
+    if m_ga4:
+        try:
+            p = float(m_ga4.group(1))
+            if 0.10 <= p <= 100000: return p
+        except ValueError: pass
+
     m_next = re.search(r"""<script[^>]*id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>""", texto_limpio, re.DOTALL | re.IGNORECASE)
     if m_next:
         m_cash = re.search(r"""["'](?:cash|price|salesPrice|currentPrice)["']\s*:\s*\{?[^}]*?["'](?:amount|value)?["']?\s*:\s*([\d.]+)""", m_next.group(1)) or re.search(r"""["'](?:cash|price)["']\s*:\s*\{?[^}]*?["']amount["']\s*:\s*([\d.]+)""", m_next.group(1))

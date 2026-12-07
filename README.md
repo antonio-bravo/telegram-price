@@ -294,3 +294,45 @@ Para que el contenedor tenga permisos de lectura y escritura exclusivamente en e
 | `MODO_RESIDENCIAL` | `true` | Optimiza las peticiones para IPs residenciales/locales. |
 | `TZ` | `Europe/Madrid` | Zona horaria del sistema para los logs y registros temporales. |
 
+---
+
+## 🔌 Descubrir APIs internas (`descubrir_api.py`)
+
+El repositorio incluye la utilidad interactiva [`descubrir_api.py`](descubrir_api.py) para inspeccionar qué peticiones **XHR / Fetch (JSON)** realiza por debajo una tienda online al buscar o abrir un producto (especialmente útil en supermercados y tiendas modernas tipo SPA como Consum, Carrefour, Eroski o El Corte Inglés).
+
+### 1. Preparar entorno local (solo la primera vez)
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install playwright
+playwright install chromium
+```
+
+*(Si tienes Google Chrome instalado en el equipo, el script también lo detectará automáticamente como respaldo aunque no descargues Chromium).*
+
+### 2. Ejecutar el analizador
+
+```bash
+python3 descubrir_api.py <URL> [palabra_filtro] [archivo_salida.json]
+```
+
+**Ejemplos:**
+```bash
+# Analizar supermercado Eroski filtrando por "bonito"
+python3 descubrir_api.py https://supermercado.eroski.es/ bonito eroski_api.json
+
+# Analizar Consum
+python3 descubrir_api.py https://tienda.consum.es/ bonito consum_api.json
+```
+
+### 3. Qué hace paso a paso
+1. Abre una ventana visible de Chrome/Chromium.
+2. Navega normalmente por la tienda, busca el producto y entra en su ficha.
+3. En la terminal se irán mostrando en tiempo real los endpoints JSON relevantes (los que contienen claves de precio como `price`, `precio`, `pvp`, `offer`, `amount` o tu `palabra_filtro`).
+4. Al cerrar la ventana del navegador (o pulsar `Ctrl+C`), guarda el listado y una muestra de cada respuesta en el archivo `.json` indicado (`api_descubierta.json` por defecto).
+
+> [!NOTE]
+> Tiendas clásicas con renderizado en servidor (como **Amazon** o **Geizhals**) suelen devolver solo el autocompletado de la barra de búsqueda por XHR y renderizar los precios directamente en el HTML; en esos casos `monitor.py` ya utiliza sus extractores dedicados sobre el HTML. En cambio, en SPAs modernas `monitor.py` intercepta automáticamente las respuestas JSON durante la carga con Playwright.
+
+

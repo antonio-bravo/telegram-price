@@ -167,22 +167,19 @@ def extraer_precio_amazon(texto):
         return None
 
     # 1. PRIORIDAD MÁXIMA: Precio visible real a pagar (priceToPay / reinventPricePriceToPayMargin / apex-pricetopay-value)
-    # Esto evita leer precios base sin IVA ocultos en inputs twister o precios tachados
-    for id_contenedor in ["corePriceDisplay_desktop_feature_div", "corePrice_desktop", "apex_desktop", "desktop_buybox", "buybox", "corePrice_feature_div"]:
-        pos = texto.find(id_contenedor)
-        if pos != -1:
-            zona = texto[pos:pos+6000]
+    # Iterar sobre todas las ocurrencias por si la primera está en un bloque oculto/plantilla
+    for id_contenedor in ["corePriceDisplay_desktop_feature_div", "corePrice_desktop", "apex_desktop", "desktop_buybox", "buybox", "corePrice_feature_div", "centerCol"]:
+        for m_id in re.finditer(re.escape(id_contenedor), texto):
+            zona = texto[m_id.start():m_id.start()+8000]
             for cls in ["priceToPay", "reinventPricePriceToPayMargin", "apex-pricetopay-value"]:
-                pos_cls = zona.find(cls)
-                if pos_cls != -1:
-                    val = _extraer_de_snippet(zona[max(0, pos_cls-50):pos_cls+1500])
+                for m_cls in re.finditer(re.escape(cls), zona):
+                    val = _extraer_de_snippet(zona[max(0, m_cls.start()-50):m_cls.start()+1500])
                     if val is not None: return val
 
     # 2. Clases directas de precio a pagar en cualquier punto del BuyBox
     for cls in ["priceToPay", "reinventPricePriceToPayMargin", "apex-pricetopay-value"]:
-        pos = texto.find(cls)
-        if pos != -1:
-            val = _extraer_de_snippet(texto[max(0, pos-50):pos+1500])
+        for m_cls in re.finditer(re.escape(cls), texto):
+            val = _extraer_de_snippet(texto[max(0, m_cls.start()-50):m_cls.start()+1500])
             if val is not None: return val
 
     # 3. Input oficial de precio visible para el cliente (siempre incluye IVA)
@@ -231,13 +228,23 @@ def extraer_precio_amazon(texto):
                 if 0.10 <= val <= 100000: return val
             except ValueError: pass
 
-    # 7. Ofertas de otros vendedores (OLP)
+    # 7. Ofertas de otros vendedores (OLP / "opciones desde")
     m_olp = re.search(r"""href=["\x27][^"\x27]*(?:/gp/offer-listing/|/dp-olp/)[^"\x27]*["\x27][^>]*>.*?<span[^>]*class=["\x27][^"\x27]*a-offscreen[^"\x27]*["\x27][^>]*>([^<]+)</span>""", texto, re.DOTALL | re.IGNORECASE)
     if m_olp:
         try:
             val = convertir_numero(m_olp.group(1))
             if 0.10 <= val <= 100000: return val
         except ValueError: pass
+
+    pos_olp_widget = texto.find("olpLinkWidget_feature_div")
+    if pos_olp_widget != -1:
+        zona_olp = re.sub(r'<[^>]+>', ' ', texto[pos_olp_widget:pos_olp_widget+2500])
+        m_desde = re.search(r'(?:desde|from|ab|da|à partir de)\s*(\d+(?:[.,]\d{1,2})?)\s*€', zona_olp, re.IGNORECASE)
+        if m_desde:
+            try:
+                val = convertir_numero(m_desde.group(1))
+                if 0.10 <= val <= 100000: return val
+            except ValueError: pass
 
     # En Amazon NUNCA usar fallback global para evitar capturar anuncios patrocinados de otros artículos
     return None
@@ -555,6 +562,9 @@ def extraer_precio(texto, url=""):
     texto_sin_scripts = re.sub(r'<script\b[^<]*(?:(?!</script>)<[^<]*)*</script>', '', texto_limpio, flags=re.IGNORECASE)
     texto_sin_scripts = re.sub(r'<style\b[^<]*(?:(?!</style>)<[^<]*)*</style>', '', texto_sin_scripts, flags=re.IGNORECASE)
     texto_visible = re.sub(r'<[^>]+>', ' ', texto_sin_scripts)
+    # Unir decimales partidos entre etiquetas HTML (ej. <span>2</span><span>,85</span><span> €</span>)
+    texto_visible = re.sub(r'(\d)\s*([.,])\s*(\d{2})\b', r'\1\2\3', texto_visible)
+    texto_visible = re.sub(r'\s+', ' ', texto_visible)
 
     patrones = [
         r"(\d{1,3}(?:[.,]\d{3})*(?:[.,](?:\d{1,2}|-+|\u2013+))?)\s*(?:\*|\s)*€",
@@ -1481,8 +1491,12 @@ class BrowserManager:
             await self.playwright.stop()
 
     async def get_page_content(self, url):
+        html_content, titulo, _ = await self.get_page_with_json(url)
+        return html_content, titulo
+
+    async def get_page_with_json(self, url):
         if not self.disponible or not self.browser:
-            return None, None
+            return None, None, []
         async with self.semaphore:
             context = await self.browser.new_context(
                 user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -1491,21 +1505,110 @@ class BrowserManager:
                 viewport={'width': 1920, 'height': 1080}
             )
             page = await context.new_page()
+            json_payloads = []
+            dominios_trackers = ("google-analytics", "googletagmanager", "doubleclick", "facebook", "sentry", "datadog", "hotjar", "clarity", "cookiebot", "onetrust")
+
+            async def _on_response(response):
+                try:
+                    if response.status != 200:
+                        return
+                    ctype = (response.headers.get("content-type") or "").lower()
+                    if "application/json" not in ctype:
+                        return
+                    r_url = response.url.lower()
+                    if any(tr in r_url for tr in dominios_trackers):
+                        return
+                    body = await response.text()
+                    if body and len(body) <= 250000:
+                        json_payloads.append(json.loads(body))
+                except Exception:
+                    pass
+
+            page.on("response", _on_response)
             try:
-                # Bloquear descargas pesadas (imágenes, medios, fuentes, CSS) para carga ultrarrápida y menor consumo de RAM
+                # Bloquear solo recursos multimedia pesados (mantener stylesheet para SPAs como Consum/Eroski)
                 await page.route(
                     "**/*",
-                    lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_()
+                    lambda route: route.abort() if route.request.resource_type in ["image", "media", "font"] else route.continue_()
                 )
                 await page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
                 await page.goto(url, wait_until='domcontentloaded', timeout=25000)
-                await asyncio.sleep(1.5)
-                return await page.content(), await page.title()
+                try:
+                    await page.wait_for_load_state('networkidle', timeout=5000)
+                except Exception:
+                    pass
+                try:
+                    await page.wait_for_selector(
+                        '[itemprop="price"], [data-testid*="price"], [class*="price"], [class*="precio"], .a-price .a-offscreen',
+                        timeout=3500
+                    )
+                except Exception:
+                    await asyncio.sleep(1.5)
+                return await page.content(), await page.title(), json_payloads
             except Exception as e:
                 print(f"   ⚠️ Playwright falló en {urlparse(url).netloc}: {type(e).__name__} ({e})")
-                return None, None
+                return None, None, []
             finally:
                 await context.close()
+
+_JSON_CLAVES_PRIORITARIAS = (
+    "offerprice", "salesprice", "saleprice", "currentprice", "finalprice",
+    "pricetopay", "buyingprice", "unitprice", "price", "pvp", "precio"
+)
+_JSON_CLAVES_IGNORAR = (
+    "priceperkg", "priceperunit", "unitaryprice", "referenceprice", "perkg",
+    "shipping", "delivery", "minorder", "oldprice", "crossedprice",
+    "regularprice", "listprice", "basisprice", "maxprice", "threshold"
+)
+
+def extraer_precio_de_json(obj, depth=0):
+    """Extrae recursivamente un precio de payloads JSON internos (SPAs)."""
+    if depth > 6 or obj is None:
+        return None
+    if isinstance(obj, dict):
+        # 1. Revisar claves prioritarias en el nivel actual
+        for clave_prio in _JSON_CLAVES_PRIORITARIAS:
+            for k, v in obj.items():
+                k_low = str(k).lower().replace("_", "")
+                if any(bad in k_low for bad in _JSON_CLAVES_IGNORAR):
+                    continue
+                if k_low == clave_prio or k_low.endswith(clave_prio):
+                    if isinstance(v, (int, float)):
+                        if 0.10 <= float(v) <= 100000:
+                            return float(v)
+                    elif isinstance(v, str) and re.search(r'\d', v):
+                        try:
+                            val = convertir_numero(v)
+                            if 0.10 <= val <= 100000:
+                                return val
+                        except ValueError:
+                            pass
+                    elif isinstance(v, dict):
+                        for sub_k in ("value", "amount", "centAmount", "formattedValue"):
+                            if sub_k in v and v[sub_k] is not None:
+                                try:
+                                    val = convertir_numero(v[sub_k])
+                                    if sub_k == "centAmount" and val >= 10:
+                                        val = val / 100.0
+                                    if 0.10 <= val <= 100000:
+                                        return val
+                                except ValueError:
+                                    pass
+        # 2. Recursión en hijos
+        for k, v in obj.items():
+            k_low = str(k).lower().replace("_", "")
+            if any(bad in k_low for bad in _JSON_CLAVES_IGNORAR):
+                continue
+            if isinstance(v, (dict, list)):
+                res = extraer_precio_de_json(v, depth + 1)
+                if res is not None:
+                    return res
+    elif isinstance(obj, list):
+        for item in obj[:15]:
+            res = extraer_precio_de_json(item, depth + 1)
+            if res is not None:
+                return res
+    return None
 
 def _extraer_resumen_visible(texto_html, limite=1500):
     if not texto_html:
@@ -1587,16 +1690,29 @@ async def consultar_url_async(url, producto, config, browser_mgr, semaphore):
         # 2. FALLBACK Playwright si la petición HTTP directa no devolvió precio
         if browser_mgr.disponible:
             print(f"   🔄 Fallo/Price missing en {urlparse(url).netloc}. Usando navegador real (Playwright)...")
-            html_content, titulo_real = await browser_mgr.get_page_content(url)
+            html_content, titulo_real, json_payloads = await browser_mgr.get_page_with_json(url)
             if html_content:
                 if not es_articulo_disponible_c2c(html_content, url):
                     print(f"   🚫 Artículo no disponible o ya vendido en {urlparse(url).netloc}: {url}")
                     return None
                 precio_pw = extraer_precio(html_content, url)
+                if not precio_pw and json_payloads:
+                    for payload in json_payloads:
+                        precio_json = extraer_precio_de_json(payload)
+                        if precio_json:
+                            precio_pw = precio_json
+                            print(f"   🔌 Precio extraído desde API JSON interna en {urlparse(url).netloc}: {precio_pw:.2f} €")
+                            break
                 if precio_pw:
                     return _construir_oferta(producto, url, titulo_real or producto["nombre"], html_content, precio_pw)
                 else:
-                    print(f"   ℹ️ Playwright cargó {urlparse(url).netloc} ({len(html_content)} bytes), pero no detectó precio.")
+                    low_html = html_content.lower()
+                    if any(ch in low_html for ch in ("just a moment", "cf-browser-verification", "challenges.cloudflare.com", "attention required! | cloudflare")):
+                        print(f"   🛡️ {urlparse(url).netloc} devolvió reto anti-bot/Cloudflare ({len(html_content)} bytes).")
+                    elif "amazon." in url.lower() and any(nd in low_html for nd in ("ver todas las opciones de compra", "see all buying options", "no disponible por el momento")):
+                        print(f"   ℹ️ Amazon ({urlparse(url).netloc}) sin oferta directa en BuyBox.")
+                    else:
+                        print(f"   ℹ️ Playwright cargó {urlparse(url).netloc} ({len(html_content)} bytes), pero no detectó precio.")
         else:
             print(f"   ⚠️ No se pudo extraer el precio en {urlparse(url).netloc} (Playwright no disponible en este entorno).")
         return None
@@ -1623,7 +1739,7 @@ async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg
         resultados_fijos = await asyncio.gather(*tasks, return_exceptions=True)
         for res in resultados_fijos:
             if isinstance(res, dict) and res:
-                if es_resultado_valido(producto, res["titulo"], "", res["precio"], config, res["url"]):
+                if es_resultado_valido(producto, res["titulo"], res.get("descripcion", ""), res["precio"], config, res["url"]):
                     print(f"   🎯 Oferta fija válida [{producto['nombre']}]: {res['precio']:.2f} € en {res['tienda_nombre']} -> {res['titulo'][:60]}")
                     resultados.append(res)
                     vistos.add(res["url"])

@@ -504,7 +504,7 @@ HTML_PAGE = """<!DOCTYPE html>
       margin-bottom: 4px;
       font-weight: 500;
     }
-    .form-group input, .form-group select, .form-group textarea {
+    .form-group input:not([type="checkbox"]):not([type="radio"]), .form-group select, .form-group textarea {
       width: 100%;
       background: #0d1117;
       border: 1px solid var(--border);
@@ -512,6 +512,13 @@ HTML_PAGE = """<!DOCTYPE html>
       padding: 8px 12px;
       border-radius: 6px;
       font-size: 0.85rem;
+    }
+    .form-group input[type="checkbox"], .form-group input[type="radio"] {
+      width: auto;
+      margin: 0;
+      flex-shrink: 0;
+      accent-color: var(--blue);
+      cursor: pointer;
     }
     .form-group input:focus { outline: none; border-color: var(--blue); }
     .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -799,7 +806,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="form-group">
           <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 6px;">
             <input type="checkbox" id="inp-activo" checked>
-            <span>Monitorizar este producto activamente</span>
+            <span>Producto activo (incluir en las búsquedas del monitor)</span>
           </label>
         </div>
 

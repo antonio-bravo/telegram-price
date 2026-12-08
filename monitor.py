@@ -81,9 +81,12 @@ def cargar_configuracion():
     config.setdefault("aplicar_cheque_regalo_en_objetivo", True)
     config.setdefault("incluir_alimentacion", True)
     config.setdefault("tiendas_alimentacion", list(TIENDAS_ALIMENTACION_DEFECTO))
-    config.setdefault("ddg_delay_min_segundos", 3.0)
-    config.setdefault("ddg_delay_max_segundos", 5.5)
+    config.setdefault("ddg_delay_min_segundos", float(os.getenv("DDG_DELAY_MIN", "8.0")))
+    config.setdefault("ddg_delay_max_segundos", float(os.getenv("DDG_DELAY_MAX", "15.0")))
     config.setdefault("ddg_proxy", os.getenv("DDG_PROXY", "").strip() or None)
+    config.setdefault("ddg_backend", os.getenv("DDG_BACKEND", "").strip() or "auto")
+    config.setdefault("ddg_cooldown_horas", float(os.getenv("DDG_COOLDOWN_HORAS", "6.0")))
+    config.setdefault("ddg_max_consultas_por_ciclo", int(os.getenv("DDG_MAX_CONSULTAS", "15")))
     config.setdefault("excluir_terminos", list(TERMINOS_EXCLUSION_DEFECTO))
     config.setdefault("productos", [])
     return config
@@ -1336,31 +1339,58 @@ def generar_consultas(producto, config):
     return [(c, reg) for c, reg in consultas if c not in vistos and not vistos.add(c)]
 
 class DDGCoordinator:
-    """Serializa las consultas a DuckDuckGo con pausas y cortacircuitos para evitar bloqueos de IP."""
-    def __init__(self, delay_min=3.0, delay_max=5.5, proxy=None):
+    """Serializa las consultas a DuckDuckGo con sesión única, pausas largas y cooldown persistente."""
+    def __init__(self, delay_min=8.0, delay_max=15.0, proxy=None, backend="auto",
+                 cooldown_horas=6.0, max_consultas=15, cooldown_hasta=0.0):
         self.lock = asyncio.Lock()
-        self.delay_min = float(delay_min)
-        self.delay_max = float(delay_max)
+        self.delay_min = max(1.0, float(delay_min))
+        self.delay_max = max(self.delay_min, float(delay_max))
         self.proxy = proxy
+        self.backend = (backend or "auto").strip()
+        self.cooldown_horas = max(0.5, float(cooldown_horas))
+        self.max_consultas = max(0, int(max_consultas))
+        self.cooldown_hasta = float(cooldown_hasta or 0.0)
         self.last_query_ts = 0.0
-        self.bloqueado = False
+        self.queries_ejecutadas = 0
+        self.errores_consecutivos = 0
+        self.bloqueado = time.time() < self.cooldown_hasta
+        self.limite_alcanzado = False
+        self._buscador = None
+
+    def _get_buscador(self):
+        if self._buscador is None:
+            ddgs_kwargs = {"proxy": self.proxy} if self.proxy else {}
+            buscador = DDGS(**ddgs_kwargs)
+            buscador.__enter__()
+            self._buscador = buscador
+        return self._buscador
+
+    def close(self):
+        if self._buscador is not None:
+            try:
+                self._buscador.__exit__(None, None, None)
+            except Exception:
+                pass
+            self._buscador = None
 
 def _es_error_ratelimit_ddg(error):
+    nombre_exc = type(error).__name__.lower()
+    if "ratelimit" in nombre_exc:
+        return True
     msg = str(error).lower()
-    return any(tok in msg for tok in ("429", "202", "403", "ratelimit", "rate limit", "blocked", "captcha", "challenge", "too many requests"))
+    return any(tok in msg for tok in (
+        "429", "202", "403", "ratelimit", "rate limit", "blocked",
+        "captcha", "challenge", "too many requests", "forbidden"
+    ))
 
-def buscar_en_ddgs(buscador, consulta, region):
-    for backend in ["auto", "lite"]:
-        try:
-            res = buscador.text(consulta, region=region, backend=backend, max_results=10)
-            if res:
-                return list(res), False
-            return [], False
-        except Exception as e:
-            if _es_error_ratelimit_ddg(e):
-                return [], True
-            continue
-    return [], False
+def buscar_en_ddgs(buscador, consulta, region, backend="auto"):
+    try:
+        res = buscador.text(consulta, region=region, backend=backend, max_results=10)
+        if res:
+            return list(res), False, False
+        return [], False, False
+    except Exception as e:
+        return [], _es_error_ratelimit_ddg(e), True
 
 def canonicalizar_url(url):
     if not url: return url
@@ -1729,11 +1759,15 @@ async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg
     resultados = []
     vistos = set()
     semaphore = asyncio.Semaphore(3) # Máximo 3 peticiones simultáneas por producto
-    if ddg_coord is None:
+    ddg_coord_local = ddg_coord is None
+    if ddg_coord_local:
         ddg_coord = DDGCoordinator(
-            delay_min=config.get("ddg_delay_min_segundos", 3.0),
-            delay_max=config.get("ddg_delay_max_segundos", 5.5),
+            delay_min=config.get("ddg_delay_min_segundos", 8.0),
+            delay_max=config.get("ddg_delay_max_segundos", 15.0),
             proxy=config.get("ddg_proxy"),
+            backend=config.get("ddg_backend", "auto"),
+            cooldown_horas=config.get("ddg_cooldown_horas", 6.0),
+            max_consultas=config.get("ddg_max_consultas_por_ciclo", 15),
         )
 
     # 1. Procesar URLs fijas en paralelo
@@ -1753,87 +1787,105 @@ async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg
                 else:
                     print(f"   🚫 Descartada URL fija [{producto['nombre']}]: '{res['titulo'][:50]}' ({res['precio']:.2f} € en {res['tienda_nombre']})")
 
-    # 2. Búsqueda DuckDuckGo serializada y con pausa anti-bloqueo
+    # 2. Búsqueda DuckDuckGo serializada, con sesión única y pausa anti-bloqueo
     try:
-        ddgs_kwargs = {"proxy": ddg_coord.proxy} if ddg_coord.proxy else {}
-        with DDGS(**ddgs_kwargs) as buscador:
-            for i, (consulta, region) in enumerate(consultas):
-                async with ddg_coord.lock:
-                    if ddg_coord.bloqueado:
-                        break
-                    transcurrido = time.monotonic() - ddg_coord.last_query_ts
-                    espera = random.uniform(ddg_coord.delay_min, ddg_coord.delay_max) - transcurrido
-                    if espera > 0:
-                        await asyncio.sleep(espera)
-                    try:
-                        encontrados, rate_limited = await asyncio.to_thread(buscar_en_ddgs, buscador, consulta, region)
-                    except Exception as e_ddg:
-                        encontrados, rate_limited = [], _es_error_ratelimit_ddg(e_ddg)
-                    finally:
-                        ddg_coord.last_query_ts = time.monotonic()
+        for i, (consulta, region) in enumerate(consultas):
+            async with ddg_coord.lock:
+                if ddg_coord.bloqueado or ddg_coord.limite_alcanzado:
+                    break
+                if ddg_coord.max_consultas > 0 and ddg_coord.queries_ejecutadas >= ddg_coord.max_consultas:
+                    ddg_coord.limite_alcanzado = True
+                    print(f"   ⏸️ Alcanzado límite de {ddg_coord.max_consultas} consultas DDG en este ciclo para proteger la IP. El resto rotará en el próximo ciclo.")
+                    break
+                transcurrido = time.monotonic() - ddg_coord.last_query_ts
+                espera = random.uniform(ddg_coord.delay_min, ddg_coord.delay_max) - transcurrido
+                if ddg_coord.queries_ejecutadas > 0 and ddg_coord.queries_ejecutadas % 5 == 0:
+                    espera = max(espera, 0.0) + random.uniform(5.0, 10.0)
+                if espera > 0 and ddg_coord.last_query_ts > 0:
+                    await asyncio.sleep(espera)
+                try:
+                    buscador = ddg_coord._get_buscador()
+                    encontrados, rate_limited, hubo_error = await asyncio.to_thread(
+                        buscar_en_ddgs, buscador, consulta, region, ddg_coord.backend
+                    )
+                except Exception as e_ddg:
+                    encontrados, rate_limited, hubo_error = [], _es_error_ratelimit_ddg(e_ddg), True
+                finally:
+                    ddg_coord.last_query_ts = time.monotonic()
+                    ddg_coord.queries_ejecutadas += 1
 
-                    if rate_limited:
-                        ddg_coord.bloqueado = True
-                        print(f"   🛑 DuckDuckGo devolvió límite de peticiones (rate-limit). Se detienen las búsquedas en DDG en este ciclo para evitar bloquear tu IP.")
-                        break
+                if hubo_error:
+                    ddg_coord.errores_consecutivos += 1
+                else:
+                    ddg_coord.errores_consecutivos = 0
 
-                tasks_ddg = []
-                for res in encontrados:
-                    raw_url = res.get("href", "")
-                    if not raw_url.startswith(("http://", "https://")): continue
-                    
-                    url = canonicalizar_url(raw_url)
-                    domain = urlparse(url).netloc.lower().removeprefix("www.")
-                    
-                    # FILTRO 1: Dominios ignorados (buscadores, publicidad)
-                    if any(ign in domain for ign in DOMINIOS_IGNORADOS): continue
-                    
-                    # FILTRO 2: Dominios que NO son tiendas (evita support, wikipedia, foros, vuelos, promociones, etc.)
-                    dominios_no_tienda = [
-                        "support.", "techcommunity.", "answers.", "wikipedia.org",
-                        "youtube.com", "reddit.com", "twitter.com", "facebook.com",
-                        "instagram.com", "tiktok.com", "vuelos.", "fluege.", "flights.",
-                        "specials.", "newsletter."
-                    ]
-                    if any(no_tienda in domain for no_tienda in dominios_no_tienda): continue
-                    
-                    # FILTRO 3: URLs ya vistas/consultadas (evita consultar el mismo producto varias veces por búsqueda)
-                    dedup_key = clave_deduplicacion_url(url)
-                    if url in vistos or dedup_key in vistos: continue
-                    
-                    # FILTRO 4: Validación estricta de URL de producto (usa tu función existente)
-                    if not es_url_producto_valida(url, domain): continue
-                    
-                    # FILTRO 5: Solo permitir dominios de la UE si la opción está activa
-                    if config.get("solo_union_europea", True):
-                        if not es_tienda_ue(url): continue
-                    elif not es_tienda_ue(url) and not any(x in domain for x in ["amazon.", "wallapop", "vinted", "ebay"]):
-                        continue
+                if rate_limited or ddg_coord.errores_consecutivos >= 3:
+                    ddg_coord.bloqueado = True
+                    ddg_coord.cooldown_hasta = time.time() + (ddg_coord.cooldown_horas * 3600)
+                    motivo = "rate-limit" if rate_limited else f"{ddg_coord.errores_consecutivos} errores consecutivos"
+                    print(f"   🛑 DuckDuckGo devolvió {motivo}. Se pausan las búsquedas en DDG durante {ddg_coord.cooldown_horas:.1f}h para evitar bloquear tu IP.")
+                    break
 
-                    # FILTRO 6: Pre-descarte si el resultado de DDG no contiene ninguna palabra clave del producto
-                    ddg_texto = normalizar_texto(f"{res.get('title', '')} {url}")
-                    tokens_busqueda = [normalizar_texto(t).strip() for t in producto.get("busqueda", "").split()]
-                    stopwords_pre = {"de", "del", "en", "el", "la", "los", "las", "un", "una", "al", "da", "di", "in", "of", "for", "with", "to", "at", "zu", "im", "am", "und", "y", "e", "-", "/", "&", "+"}
-                    tokens_relevantes = [t for t in tokens_busqueda if t and t not in stopwords_pre and len(t) >= 3]
-                    if tokens_relevantes and not any(t in ddg_texto for t in tokens_relevantes):
-                        continue
+            tasks_ddg = []
+            for res in encontrados:
+                raw_url = res.get("href", "")
+                if not raw_url.startswith(("http://", "https://")): continue
+                
+                url = canonicalizar_url(raw_url)
+                domain = urlparse(url).netloc.lower().removeprefix("www.")
+                
+                # FILTRO 1: Dominios ignorados (buscadores, publicidad)
+                if any(ign in domain for ign in DOMINIOS_IGNORADOS): continue
+                
+                # FILTRO 2: Dominios que NO son tiendas (evita support, wikipedia, foros, vuelos, promociones, etc.)
+                dominios_no_tienda = [
+                    "support.", "techcommunity.", "answers.", "wikipedia.org",
+                    "youtube.com", "reddit.com", "twitter.com", "facebook.com",
+                    "instagram.com", "tiktok.com", "vuelos.", "fluege.", "flights.",
+                    "specials.", "newsletter."
+                ]
+                if any(no_tienda in domain for no_tienda in dominios_no_tienda): continue
+                
+                # FILTRO 3: URLs ya vistas/consultadas (evita consultar el mismo producto varias veces por búsqueda)
+                dedup_key = clave_deduplicacion_url(url)
+                if url in vistos or dedup_key in vistos: continue
+                
+                # FILTRO 4: Validación estricta de URL de producto (usa tu función existente)
+                if not es_url_producto_valida(url, domain): continue
+                
+                # FILTRO 5: Solo permitir dominios de la UE si la opción está activa
+                if config.get("solo_union_europea", True):
+                    if not es_tienda_ue(url): continue
+                elif not es_tienda_ue(url) and not any(x in domain for x in ["amazon.", "wallapop", "vinted", "ebay"]):
+                    continue
 
-                    vistos.add(url)
-                    vistos.add(dedup_key)
-                    tasks_ddg.append(consultar_url_async(url, producto, config, browser_mgr, semaphore))
+                # FILTRO 6: Pre-descarte si el resultado de DDG no contiene ninguna palabra clave del producto
+                ddg_texto = normalizar_texto(f"{res.get('title', '')} {url}")
+                tokens_busqueda = [normalizar_texto(t).strip() for t in producto.get("busqueda", "").split()]
+                stopwords_pre = {"de", "del", "en", "el", "la", "los", "las", "un", "una", "al", "da", "di", "in", "of", "for", "with", "to", "at", "zu", "im", "am", "und", "y", "e", "-", "/", "&", "+"}
+                tokens_relevantes = [t for t in tokens_busqueda if t and t not in stopwords_pre and len(t) >= 3]
+                if tokens_relevantes and not any(t in ddg_texto for t in tokens_relevantes):
+                    continue
 
-                if tasks_ddg:
-                    resultados_ddg = await asyncio.gather(*tasks_ddg, return_exceptions=True)
-                    for res in resultados_ddg:
-                        if isinstance(res, dict) and res:
-                            if es_resultado_valido(producto, res["titulo"], res.get("descripcion", ""), res["precio"], config, res["url"]):
-                                print(f"   🎯 Oferta válida [{producto['nombre']}]: {res['precio']:.2f} € en {res['tienda_nombre']} -> {res['titulo'][:60]}")
-                                resultados.append(res)
-                            else:
-                                print(f"   🚫 Descartado por filtro [{producto['nombre']}]: '{res['titulo'][:50]}' ({res['precio']:.2f} € en {res['tienda_nombre']})")
+                vistos.add(url)
+                vistos.add(dedup_key)
+                tasks_ddg.append(consultar_url_async(url, producto, config, browser_mgr, semaphore))
+
+            if tasks_ddg:
+                resultados_ddg = await asyncio.gather(*tasks_ddg, return_exceptions=True)
+                for res in resultados_ddg:
+                    if isinstance(res, dict) and res:
+                        if es_resultado_valido(producto, res["titulo"], res.get("descripcion", ""), res["precio"], config, res["url"]):
+                            print(f"   🎯 Oferta válida [{producto['nombre']}]: {res['precio']:.2f} € en {res['tienda_nombre']} -> {res['titulo'][:60]}")
+                            resultados.append(res)
+                        else:
+                            print(f"   🚫 Descartado por filtro [{producto['nombre']}]: '{res['titulo'][:50]}' ({res['precio']:.2f} € en {res['tienda_nombre']})")
                                 
     except Exception as error:
         print(f"Error general en buscador para '{producto['nombre']}': {error}")
+    finally:
+        if ddg_coord_local:
+            ddg_coord.close()
         
     return resultados
     
@@ -1860,15 +1912,28 @@ async def main_async():
     print("🌐 Iniciando motor de navegador (Playwright) para webs complejas...")
     browser_mgr = BrowserManager()
     await browser_mgr.start()
+    cooldown_hasta = float(estado.get("ddg_cooldown_hasta", 0.0) or 0.0)
     ddg_coord = DDGCoordinator(
-        delay_min=config.get("ddg_delay_min_segundos", 3.0),
-        delay_max=config.get("ddg_delay_max_segundos", 5.5),
+        delay_min=config.get("ddg_delay_min_segundos", 8.0),
+        delay_max=config.get("ddg_delay_max_segundos", 15.0),
         proxy=config.get("ddg_proxy"),
+        backend=config.get("ddg_backend", "auto"),
+        cooldown_horas=config.get("ddg_cooldown_horas", 6.0),
+        max_consultas=config.get("ddg_max_consultas_por_ciclo", 15),
+        cooldown_hasta=cooldown_hasta,
     )
+    if ddg_coord.bloqueado:
+        fin_cd = datetime.fromtimestamp(cooldown_hasta).strftime("%d/%m %H:%M")
+        print(f"⏸️ DuckDuckGo en enfriamiento hasta {fin_cd} para evitar bloqueos de IP (solo se comprobarán URLs fijas).")
+
+    # Rotar orden de productos en cada ciclo para repartir el presupuesto de consultas DDG
+    offset = int(estado.get("ddg_product_offset", 0) or 0) % len(productos_activos)
+    productos_ordenados = productos_activos[offset:] + productos_activos[:offset]
+
     try:
-        tasks = [buscar_producto_async(p, config.get("pais", "España"), config, browser_mgr, ddg_coord=ddg_coord) for p in productos_activos]
+        tasks = [buscar_producto_async(p, config.get("pais", "España"), config, browser_mgr, ddg_coord=ddg_coord) for p in productos_ordenados]
         resultados_por_producto = await asyncio.gather(*tasks, return_exceptions=True)
-        for producto, ofertas in zip(productos_activos, resultados_por_producto):
+        for producto, ofertas in zip(productos_ordenados, resultados_por_producto):
             if isinstance(ofertas, Exception):
                 print(f"❌ Error al buscar '{producto.get('nombre')}': {ofertas}")
                 continue
@@ -1880,6 +1945,13 @@ async def main_async():
                     print(f"   ⚠️ Error al procesar oferta: {err_oferta}")
     finally:
         print("\n💾 Guardando estado y cerrando navegador...")
+        ddg_coord.close()
+        if ddg_coord.bloqueado and ddg_coord.cooldown_hasta > time.time():
+            estado["ddg_cooldown_hasta"] = ddg_coord.cooldown_hasta
+        elif "ddg_cooldown_hasta" in estado and time.time() >= float(estado.get("ddg_cooldown_hasta", 0) or 0):
+            estado.pop("ddg_cooldown_hasta", None)
+        if ddg_coord.limite_alcanzado:
+            estado["ddg_product_offset"] = (offset + 1) % len(productos_activos)
         await browser_mgr.stop()
         guardar_estado(estado)
         try:

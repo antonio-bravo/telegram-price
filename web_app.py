@@ -10,6 +10,7 @@ import os
 import sys
 import json
 import csv
+import hashlib
 import base64
 import subprocess
 import threading
@@ -161,7 +162,44 @@ def leer_estado():
             pass
     return {"ofertas": {}}
 
+def leer_estado_con_meta():
+    estado = leer_estado()
+    ofertas = estado.get("ofertas") or {}
+    meta = {}
+    faltantes = set()
+    for clave, item in ofertas.items():
+        if isinstance(item, dict) and item.get("producto"):
+            meta[clave] = {
+                "producto_id": item.get("producto_id", ""),
+                "producto": item.get("producto", ""),
+                "tienda": item.get("tienda", ""),
+                "url": item.get("url", ""),
+            }
+        else:
+            faltantes.add(clave)
+    if faltantes:
+        for r in leer_historial():
+            pid = (r.get("producto_id") or "").strip()
+            url = (r.get("url") or "").strip()
+            if not pid or not url:
+                continue
+            h = hashlib.sha256(f"{pid}|{url}".encode("utf-8")).hexdigest()
+            if h in faltantes and h not in meta:
+                meta[h] = {
+                    "producto_id": pid,
+                    "producto": r.get("producto", "") or pid,
+                    "tienda": r.get("tienda", ""),
+                    "url": url,
+                }
+                if len(meta) == len(ofertas):
+                    break
+    resultado = dict(estado)
+    resultado["_meta_ofertas"] = meta
+    return resultado
+
 def guardar_estado(datos):
+    if isinstance(datos, dict):
+        datos = {k: v for k, v in datos.items() if not str(k).startswith("_")}
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     temp = STATE_FILE.with_suffix(".tmp")
     try:
@@ -360,6 +398,26 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     .meta-box .lbl { color: var(--text-muted); font-size: 0.7rem; display: block; }
     .meta-box .val { font-weight: 600; font-size: 0.9rem; color: #f0f6fc; }
+    .prod-offer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      margin-bottom: 12px;
+      font-size: 0.8rem;
+      background: #0d1117;
+      border: 1px solid #21262d;
+    }
+    .prod-offer.match {
+      background: #2386361a;
+      border-color: #23863666;
+    }
+    .prod-offer-info { min-width: 0; }
+    .prod-offer-price { font-weight: 700; color: #f0f6fc; }
+    .prod-offer.match .prod-offer-price { color: #3fb950; }
+    .prod-offer-store { color: var(--text-muted); font-size: 0.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .card-actions {
       display: flex;
       justify-content: space-between;
@@ -646,6 +704,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <table>
           <thead>
             <tr>
+              <th>Producto / Tienda</th>
               <th>ID Oferta / Hash</th>
               <th>Último Precio Registrado</th>
               <th>Última Alerta Enviada</th>
@@ -653,7 +712,7 @@ HTML_PAGE = """<!DOCTYPE html>
             </tr>
           </thead>
           <tbody id="tabla-estado-body">
-            <tr><td colspan="4" style="text-align: center; color: var(--text-muted);">Cargando estado...</td></tr>
+            <tr><td colspan="5" style="text-align: center; color: var(--text-muted);">Cargando estado...</td></tr>
           </tbody>
         </table>
       </div>
@@ -824,6 +883,7 @@ HTML_PAGE = """<!DOCTYPE html>
     let CONFIG_ACTUAL = { productos: [] };
     let HISTORIAL_ACTUAL = [];
     let ESTADO_ACTUAL = { ofertas: {} };
+    let ESTADO_META = {};
 
     // CAMBIAR PESTAÑAS
     function cambiarPestaña(tabId, btn) {
@@ -857,6 +917,43 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
+    function obtenerMejorOfertaProducto(producto) {
+      if (!HISTORIAL_ACTUAL || HISTORIAL_ACTUAL.length === 0) return null;
+      const pid = (producto.id || '').trim();
+      const pnombre = (producto.nombre || '').trim().toLowerCase();
+      const porUrl = new Map();
+      for (const r of HISTORIAL_ACTUAL) {
+        const rPid = (r.producto_id || '').trim();
+        const rNom = (r.producto || '').trim().toLowerCase();
+        if ((pid && rPid === pid) || (!pid && pnombre && rNom === pnombre)) {
+          const url = (r.url || '').trim();
+          const clave = url || `${r.tienda || ''}|${r.fecha || ''}`;
+          if (!porUrl.has(clave)) {
+            porUrl.set(clave, r);
+          }
+        }
+      }
+      if (porUrl.size === 0) return null;
+
+      let mejorSi = null;
+      let mejorNo = null;
+      for (const r of porUrl.values()) {
+        const precioNum = parseFloat(r.total_unidad_con_envio || r.precio_producto || 'NaN');
+        if (isNaN(precioNum)) continue;
+        const cumple = (r.cumple_objetivo || '').toUpperCase() === 'SI';
+        if (cumple) {
+          if (!mejorSi || precioNum < mejorSi._precioNum) {
+            mejorSi = { ...r, _precioNum: precioNum, _cumple: true };
+          }
+        } else {
+          if (!mejorNo || precioNum < mejorNo._precioNum) {
+            mejorNo = { ...r, _precioNum: precioNum, _cumple: false };
+          }
+        }
+      }
+      return mejorSi || mejorNo;
+    }
+
     function renderizarProductos() {
       const container = document.getElementById('grid-productos');
       const prods = CONFIG_ACTUAL.productos || [];
@@ -864,7 +961,23 @@ HTML_PAGE = """<!DOCTYPE html>
         container.innerHTML = '<p style="color:var(--text-muted); grid-column: 1/-1;">No hay productos configurados. Pulsa en "Añadir Producto".</p>';
         return;
       }
-      container.innerHTML = prods.map((p, idx) => `
+      container.innerHTML = prods.map((p, idx) => {
+        const oferta = obtenerMejorOfertaProducto(p);
+        const urlOferta = oferta && oferta.url && oferta.url.startsWith('http') ? oferta.url : '';
+        const bloqueOferta = oferta ? `
+          <div class="prod-offer ${oferta._cumple ? 'match' : ''}">
+            <div class="prod-offer-info">
+              <div class="prod-offer-price">${oferta._cumple ? '🎯 Oferta' : '📉 Mejor visto'}: ${oferta._precioNum.toFixed(2)} €</div>
+              <div class="prod-offer-store">${escapeHtml(oferta.tienda || '')}${oferta.pais ? ' · ' + escapeHtml(oferta.pais) : ''}</div>
+            </div>
+            ${urlOferta ? `
+              <a href="${escapeHtml(urlOferta)}" target="_blank" rel="noopener noreferrer" class="btn-oferta" title="${escapeHtml(urlOferta)}">
+                🔗 Abrir ↗
+              </a>
+            ` : ''}
+          </div>
+        ` : '';
+        return `
         <div class="product-card ${p.activo === false ? 'inactive' : ''}">
           <div>
             <div class="card-head">
@@ -885,6 +998,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 <span class="val">${p.cantidad || 1} un. ${p.capacidad ? `(${p.capacidad} ${p.unidad_medida || ''}${p.permitir_otros_formatos ? ' · +formatos' : ''})` : ''}</span>
               </div>
             </div>
+            ${bloqueOferta}
           </div>
           <div class="card-actions">
             <label class="switch-label">
@@ -897,7 +1011,8 @@ HTML_PAGE = """<!DOCTYPE html>
             </div>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
 
     function renderizarAjustesGlobales() {
@@ -1028,6 +1143,7 @@ HTML_PAGE = """<!DOCTYPE html>
         const res = await fetch('/api/history');
         HISTORIAL_ACTUAL = await res.json();
         filtrarHistorico();
+        renderizarProductos();
       } catch (e) {
         console.error("Error al cargar historial:", e);
       }
@@ -1093,21 +1209,34 @@ HTML_PAGE = """<!DOCTYPE html>
       try {
         const res = await fetch('/api/state');
         ESTADO_ACTUAL = await res.json();
+        ESTADO_META = ESTADO_ACTUAL._meta_ofertas || {};
+        delete ESTADO_ACTUAL._meta_ofertas;
         const ofertas = ESTADO_ACTUAL.ofertas || {};
         const tbody = document.getElementById('tabla-estado-body');
         const claves = Object.keys(ofertas);
 
         if (claves.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">No hay ofertas registradas en el estado actual.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--text-muted);">No hay ofertas registradas en el estado actual.</td></tr>';
           return;
         }
 
         tbody.innerHTML = claves.map(k => {
           const item = ofertas[k];
+          const meta = ESTADO_META[k] || {};
+          const nombreProd = item.producto || meta.producto || '';
+          const tienda = item.tienda || meta.tienda || '';
+          const urlOferta = (item.url || meta.url || '').startsWith('http') ? (item.url || meta.url) : '';
           const fechaStr = item.ultima_alerta ? item.ultima_alerta.replace('T', ' ').substring(0, 19) : 'Sin alerta';
+          const celdaProducto = nombreProd
+            ? (urlOferta
+                ? `<a href="${escapeHtml(urlOferta)}" target="_blank" rel="noopener noreferrer" class="prod-link" title="${escapeHtml(urlOferta)}">${escapeHtml(nombreProd)} ↗</a>`
+                : `<strong>${escapeHtml(nombreProd)}</strong>`)
+              + (tienda ? `<div style="font-size:0.75rem; color:var(--text-muted);">${escapeHtml(tienda)}</div>` : '')
+            : '<span style="color:var(--text-muted);">Sin identificar en histórico</span>';
           return `
             <tr>
-              <td style="font-family:monospace; font-size:0.75rem; color:var(--blue);">${escapeHtml(k.substring(0, 24))}...</td>
+              <td>${celdaProducto}</td>
+              <td style="font-family:monospace; font-size:0.75rem; color:var(--blue);" title="${escapeHtml(k)}">${escapeHtml(k.substring(0, 16))}...</td>
               <td>${item.precio ? item.precio + ' €' : '-'}</td>
               <td style="font-size:0.8rem; color:var(--text-muted);">${fechaStr}</td>
               <td><button class="danger" onclick="eliminarOfertaEstado('${k}')">Borrar</button></td>
@@ -1330,7 +1459,7 @@ class WebHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/state":
-            self.send_json(leer_estado())
+            self.send_json(leer_estado_con_meta())
             return
 
         if path == "/api/status":

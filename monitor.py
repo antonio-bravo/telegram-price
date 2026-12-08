@@ -1248,6 +1248,10 @@ def procesar_oferta(producto, oferta, config, estado):
             if enviar_telegram(crear_mensaje(producto, oferta, evaluacion, es_bajada), config=config):
                 print("  ✅ Notificación de Telegram enviada con éxito.")
                 ofertas_guardadas[clave] = {
+                    "producto_id": producto.get("id", ""),
+                    "producto": producto.get("nombre", ""),
+                    "tienda": oferta.get("tienda_nombre", ""),
+                    "url": oferta.get("url", ""),
                     "precio": precio_actual,
                     "ultima_alerta": datetime.now(timezone.utc).isoformat()
                 }

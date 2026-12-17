@@ -11,15 +11,7 @@
     "609c730da72ec16d16b0a075c221b9241392919666b242eba77955bbe900acc9": {
       "precio": 31.03,
       "ultima_alerta": "2026-11-28T22:50:46.537447+00:00"
-    },
-    "8ffb75abd539d1c5be5c19d67035cca802821d34e4d43ba25deb4d61bc61980c": {
-      "producto_id": "wd-red-6tb",
-      "producto": "WD Red Plus 6TB",
-      "tienda": "Idealo",
-      "url": "https://www.idealo.es/precios/202121767/western-digital-red-plus-6tb-wd60efpx.html",
-      "precio": 233.41,
-      "ultima_alerta": "2026-12-16T09:57:01.933507+00:00"
     }
   },
-  "ddg_product_offset": 3
+  "ddg_product_offset": 4
 }

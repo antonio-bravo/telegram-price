@@ -1423,14 +1423,16 @@ class DDGCoordinator:
         if self._buscador is None:
             ddgs_kwargs = {"proxy": self.proxy} if self.proxy else {}
             buscador = DDGS(**ddgs_kwargs)
-            buscador.__enter__()
+            if hasattr(buscador, "__enter__"):
+                buscador.__enter__()
             self._buscador = buscador
         return self._buscador
 
     def close(self):
         if self._buscador is not None:
             try:
-                self._buscador.__exit__(None, None, None)
+                if hasattr(self._buscador, "__exit__"):
+                    self._buscador.__exit__(None, None, None)
             except Exception:
                 pass
             self._buscador = None
@@ -1447,11 +1449,18 @@ def _es_error_ratelimit_ddg(error):
 
 def buscar_en_ddgs(buscador, consulta, region, backend="auto"):
     try:
-        res = buscador.text(consulta, region=region, backend=backend, max_results=10)
+        try:
+            res = buscador.text(consulta, region=region, backend=backend, max_results=10)
+        except TypeError:
+            res = buscador.text(consulta, region=region, max_results=10)
         if res:
             return list(res), False, False
         return [], False, False
     except Exception as e:
+        msg_low = str(e).lower()
+        if "no results" in msg_low or "no_results" in msg_low:
+            return [], False, False
+        print(f"   ⚠️ Error en DDG ({type(e).__name__}): {e}")
         return [], _es_error_ratelimit_ddg(e), True
 
 def canonicalizar_url(url):
@@ -2506,6 +2515,7 @@ async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg
 
                 if hubo_error:
                     ddg_coord.errores_consecutivos += 1
+                    ddg_coord.close()
                 else:
                     ddg_coord.errores_consecutivos = 0
 

@@ -13,5 +13,6 @@
       "ultima_alerta": "2026-11-28T22:50:46.537447+00:00"
     }
   },
-  "ddg_product_offset": 1
+  "ddg_product_offset": 1,
+  "ddg_cooldown_hasta": 1797795473.8131616
 }

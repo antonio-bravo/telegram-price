@@ -1423,7 +1423,7 @@ def _parsear_timestamp(valor):
 class DDGCoordinator:
     """Serializa las consultas a DuckDuckGo con sesión única, pausas largas y cooldown persistente."""
     def __init__(self, delay_min=8.0, delay_max=15.0, proxy=None, backend="auto",
-                 cooldown_horas=6.0, max_consultas=15, cooldown_hasta=0.0):
+                 cooldown_horas=6.0, max_consultas=15, cooldown_hasta=0.0, timeout=20):
         self.lock = asyncio.Lock()
         self.delay_min = max(1.0, float(delay_min))
         self.delay_max = max(self.delay_min, float(delay_max))
@@ -1432,6 +1432,7 @@ class DDGCoordinator:
         self.cooldown_horas = max(0.5, float(cooldown_horas))
         self.max_consultas = max(0, int(max_consultas))
         self.cooldown_hasta = _parsear_timestamp(cooldown_hasta)
+        self.timeout = max(5, int(timeout or 20))
         self.last_query_ts = 0.0
         self.queries_ejecutadas = 0
         self.errores_consecutivos = 0
@@ -1441,8 +1442,14 @@ class DDGCoordinator:
 
     def _get_buscador(self):
         if self._buscador is None:
-            ddgs_kwargs = {"proxy": self.proxy} if self.proxy else {}
-            buscador = DDGS(**ddgs_kwargs)
+            ddgs_kwargs = {"timeout": self.timeout}
+            if self.proxy:
+                ddgs_kwargs["proxy"] = self.proxy
+            try:
+                buscador = DDGS(**ddgs_kwargs)
+            except TypeError:
+                ddgs_kwargs.pop("timeout", None)
+                buscador = DDGS(**ddgs_kwargs)
             if hasattr(buscador, "__enter__"):
                 buscador.__enter__()
             self._buscador = buscador
@@ -1468,20 +1475,28 @@ def _es_error_ratelimit_ddg(error):
     ))
 
 def buscar_en_ddgs(buscador, consulta, region, backend="auto"):
-    try:
+    backends_a_probar = [backend]
+    if str(backend).strip().lower() == "auto":
+        backends_a_probar = ["duckduckgo", "auto"]
+    ultimo_error = None
+    for b in backends_a_probar:
         try:
-            res = buscador.text(consulta, region=region, backend=backend, max_results=10)
-        except TypeError:
-            res = buscador.text(consulta, region=region, max_results=10)
-        if res:
-            return list(res), False, False
-        return [], False, False
-    except Exception as e:
-        msg_low = str(e).lower()
-        if "no results" in msg_low or "no_results" in msg_low:
+            try:
+                res = buscador.text(consulta, region=region, backend=b, max_results=10)
+            except TypeError:
+                res = buscador.text(consulta, region=region, max_results=10)
+            if res:
+                return list(res), False, False
             return [], False, False
-        print(f"   ⚠️ Error en DDG ({type(e).__name__}): {e}")
-        return [], _es_error_ratelimit_ddg(e), True
+        except Exception as e:
+            msg_low = str(e).lower()
+            if "no results" in msg_low or "no_results" in msg_low:
+                return [], False, False
+            ultimo_error = e
+            if _es_error_ratelimit_ddg(e):
+                break
+    print(f"   ⚠️ Error en DDG ({type(ultimo_error).__name__}): {ultimo_error}")
+    return [], _es_error_ratelimit_ddg(ultimo_error), True
 
 def canonicalizar_url(url):
     if not url: return url
@@ -2653,6 +2668,7 @@ async def main_async():
         cooldown_horas=config.get("ddg_cooldown_horas", 6.0),
         max_consultas=config.get("ddg_max_consultas_por_ciclo", 15),
         cooldown_hasta=cooldown_hasta,
+        timeout=config.get("ddg_timeout_segundos", 20),
     )
     if ddg_coord.bloqueado:
         fin_cd = datetime.fromtimestamp(cooldown_hasta).strftime("%d/%m %H:%M")

@@ -1400,6 +1400,26 @@ def generar_consultas(producto, config):
     vistos = set()
     return [(c, reg) for c, reg in consultas if c not in vistos and not vistos.add(c)]
 
+def _parsear_timestamp(valor):
+    if not valor:
+        return 0.0
+    if isinstance(valor, (int, float)):
+        return float(valor)
+    s = str(valor).strip()
+    if not s:
+        return 0.0
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return 0.0
+
 class DDGCoordinator:
     """Serializa las consultas a DuckDuckGo con sesión única, pausas largas y cooldown persistente."""
     def __init__(self, delay_min=8.0, delay_max=15.0, proxy=None, backend="auto",
@@ -1411,7 +1431,7 @@ class DDGCoordinator:
         self.backend = (backend or "auto").strip()
         self.cooldown_horas = max(0.5, float(cooldown_horas))
         self.max_consultas = max(0, int(max_consultas))
-        self.cooldown_hasta = float(cooldown_hasta or 0.0)
+        self.cooldown_hasta = _parsear_timestamp(cooldown_hasta)
         self.last_query_ts = 0.0
         self.queries_ejecutadas = 0
         self.errores_consecutivos = 0
@@ -2624,7 +2644,7 @@ async def main_async():
     print("🌐 Iniciando motor de navegador (Playwright) para webs complejas...")
     browser_mgr = BrowserManager()
     await browser_mgr.start()
-    cooldown_hasta = float(estado.get("ddg_cooldown_hasta", 0.0) or 0.0)
+    cooldown_hasta = _parsear_timestamp(estado.get("ddg_cooldown_hasta"))
     ddg_coord = DDGCoordinator(
         delay_min=config.get("ddg_delay_min_segundos", 8.0),
         delay_max=config.get("ddg_delay_max_segundos", 15.0),
@@ -2659,8 +2679,8 @@ async def main_async():
         print("\n💾 Guardando estado y cerrando navegador...")
         ddg_coord.close()
         if ddg_coord.bloqueado and ddg_coord.cooldown_hasta > time.time():
-            estado["ddg_cooldown_hasta"] = ddg_coord.cooldown_hasta
-        elif "ddg_cooldown_hasta" in estado and time.time() >= float(estado.get("ddg_cooldown_hasta", 0) or 0):
+            estado["ddg_cooldown_hasta"] = datetime.fromtimestamp(ddg_coord.cooldown_hasta, tz=timezone.utc).isoformat()
+        elif "ddg_cooldown_hasta" in estado and time.time() >= _parsear_timestamp(estado.get("ddg_cooldown_hasta")):
             estado.pop("ddg_cooldown_hasta", None)
         if ddg_coord.limite_alcanzado:
             estado["ddg_product_offset"] = (offset + 1) % len(productos_activos)

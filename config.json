@@ -85,6 +85,28 @@
       "unidad_medida": "g",
       "permitir_otros_formatos": true,
       "activo": true
+    },
+    {
+      "id": "manu-sanchez",
+      "nombre": "manu sanchez malaga",
+      "tipo": "evento",
+      "provincia": "Malaga",
+      "solo_futuros": true,
+      "busqueda": "manu sanchez",
+      "precio_maximo_unidad": null,
+      "precio_maximo_pedido": null,
+      "precio_maximo_por_unidad_medida": null,
+      "cantidad": 1,
+      "capacidad": null,
+      "unidad_medida": null,
+      "permitir_otros_formatos": false,
+      "activo": true,
+      "aliexpress_modo": "ninguno",
+      "aliexpress_max_resultados": 8,
+      "aliexpress_usar_ocr": true,
+      "aliexpress_variante_incluir": null,
+      "aliexpress_variante_excluir": null,
+      "aliexpress_urls": []
     }
   ]
 }

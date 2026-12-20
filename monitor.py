@@ -754,6 +754,7 @@ def detectar_tienda_y_pais(url):
     if "eroski" in domain: return "Eroski", "🇪🇸 España", False
     if "consum" in domain: return "Consum", "🇪🇸 España", False
     if "miravia" in domain: return "Miravia", "🇪🇸 España", False
+    if "aliexpress" in domain: return "AliExpress", "🇪🇸 AliExpress (España)", False
     if "gadisline" in domain: return "Gadis", "🇪🇸 España", False
     if "condisline" in domain: return "Condis", "🇪🇸 España", False
     if domain.endswith((".co.uk", ".uk")) or "amazon.co.uk" in domain: return domain, "🇬🇧 Reino Unido (Fuera UE)", True
@@ -783,8 +784,9 @@ def normalizar_texto(texto):
 # ============================================================
 def es_resultado_valido(producto, titulo, descripcion, precio, config, url=""):
     texto = f"{titulo} {descripcion} {url}".lower()
+    es_aliexpress = "aliexpress." in url.lower()
     if config.get("solo_union_europea", True):
-        if not es_tienda_ue(url): return False
+        if not es_aliexpress and not es_tienda_ue(url): return False
         if "£" in texto or "gbp" in texto or "$" in texto or "usd" in texto: return False
     
     es_marketplace_c2c = "wallapop" in url.lower() or "vinted" in url.lower()
@@ -1107,6 +1109,37 @@ def evaluar_oferta(producto, costes, precio_medida, config, formato_detectado=No
     cumple = (criterios_definidos > 0) and (criterios_cumplidos == criterios_definidos)
     return {"cumple": cumple, "motivo_descarte": None if cumple else "No cumple los límites de precio definidos", "precio_medida": precio_medida, "formato_detectado": formato_detectado, "precio_equivalente_ref": precio_equivalente_ref, **costes}
 
+def es_evento(producto):
+    return str(producto.get("tipo") or "producto").strip().lower() == "evento"
+
+def evaluar_evento(producto, oferta):
+    ev = oferta.get("evento_info") or {}
+    precio_conocido = bool(ev.get("precio_conocido", False))
+    precio = float(oferta.get("precio") or 0.0)
+    max_unidad = producto.get("precio_maximo_unidad")
+    cumple = True
+    motivo = None
+    if max_unidad is not None and precio_conocido and precio > float(max_unidad):
+        cumple = False
+        motivo = f"Precio de entrada ({precio:.2f} €) superior al máximo ({float(max_unidad):.2f} €)"
+    return {
+        "cumple": cumple,
+        "motivo_descarte": motivo,
+        "precio_medida": None,
+        "formato_detectado": None,
+        "precio_equivalente_ref": None,
+        "envio": 0.0,
+        "origen_envio": "No aplica (evento)",
+        "envio_conocido": True,
+        "es_internacional": False,
+        "cantidad": 1,
+        "total_unidad": precio,
+        "total_pedido": precio,
+        "promo_info": None,
+        "cheque_regalo": 0.0,
+        "total_a_pagar_hoy": precio,
+    }
+
 # ============================================================
 # HISTORICO CSV Y TELEGRAM
 # ============================================================
@@ -1154,6 +1187,21 @@ def enviar_telegram(mensaje, config=None):
         return False
 
 def crear_mensaje(producto, oferta, evaluacion, bajada=False):
+    ev = oferta.get("evento_info")
+    if ev:
+        precio_txt = f"{oferta['precio']:.2f} €" if ev.get("precio_conocido") else "Por confirmar / consultar enlace"
+        fecha_txt = ev.get("fecha_texto") or "Próximamente / fecha en enlace"
+        return (
+            f"🎭 NUEVO EVENTO / CONCIERTO DETECTADO\n\n"
+            f"🎤 Evento: {producto['nombre']}\n"
+            f"📍 Provincia / Zona: {ev.get('provincia') or 'Sin especificar'}\n"
+            f"📅 Fecha detectada: {fecha_txt}\n"
+            f"🎟️ Entrada: {precio_txt}\n"
+            f"🌐 Fuente: {oferta.get('tienda_nombre', oferta['tienda'])}\n"
+            f"📝 Título: {oferta.get('titulo', '')[:120]}\n\n"
+            f"🔗 ENLACE AL EVENTO:\n{oferta['url']}"
+        )
+
     moneda = "€"
     titulo = "📉 BAJADA DE PRECIO" if bajada else "🛒 NUEVA OFERTA"
     tienda = oferta.get("tienda_nombre", oferta["tienda"])
@@ -1161,10 +1209,15 @@ def crear_mensaje(producto, oferta, evaluacion, bajada=False):
     condicion = oferta.get("condicion", "Nuevo")
     estado_str = f"♻️ {condicion}" if any(x in condicion.lower() for x in ["reacondicionado", "segunda mano", "renewed"]) else "🆕 Nuevo"
     amz = oferta.get("amazon_info") or {}
+    ali = oferta.get("aliexpress_info") or {}
 
     mensaje = f"{titulo}\n\n📦 {producto['nombre']}\n🏪 Tienda: {tienda} ({pais})\n🏷️ Estado: {estado_str}\n"
     if amz.get("tipo_vendedor"):
         mensaje += f"🏢 Vendedor: {amz['tipo_vendedor']}\n"
+    if ali.get("metodo_label"):
+        mensaje += f"🔍 Método: {ali['metodo_label']}\n"
+    if ali.get("variante"):
+        mensaje += f"🎯 Variante seleccionada: {ali['variante']}\n"
 
     mensaje += f"\n💶 Precio producto: {oferta['precio']:.2f} {moneda}"
     if amz.get("pvp_tachado") and amz.get("descuento_pct"):
@@ -1206,9 +1259,12 @@ def clave_oferta(producto, oferta):
     return hashlib.sha256(f"{producto['id']}|{oferta['url']}".encode("utf-8")).hexdigest()
 
 def procesar_oferta(producto, oferta, config, estado):
-    costes = calcular_costes(producto, oferta["precio"], oferta["envio"], config, es_internacional=oferta["es_internacional"], url=oferta["url"], promo_info=oferta.get("promo_info"))
-    precio_medida = calcular_precio_medida(producto, costes["total_unidad"])
-    evaluacion = evaluar_oferta(producto, costes, precio_medida, config, formato_detectado=oferta.get("formato_detectado"))
+    if es_evento(producto) and oferta.get("evento_info") is not None:
+        evaluacion = evaluar_evento(producto, oferta)
+    else:
+        costes = calcular_costes(producto, oferta["precio"], oferta["envio"], config, es_internacional=oferta["es_internacional"], url=oferta["url"], promo_info=oferta.get("promo_info"))
+        precio_medida = calcular_precio_medida(producto, costes["total_unidad"])
+        evaluacion = evaluar_oferta(producto, costes, precio_medida, config, formato_detectado=oferta.get("formato_detectado"))
     guardar_historico(producto, oferta, evaluacion)
     clave = clave_oferta(producto, oferta)
     ofertas_guardadas = estado.setdefault("ofertas", {})
@@ -1286,6 +1342,8 @@ def es_producto_alimentacion(producto):
     return unidad in UNIDADES_ALIMENTACION
 
 def generar_consultas(producto, config):
+    if es_evento(producto):
+        return generar_consultas_evento(producto)
     busqueda = producto.get("busqueda", "").strip()
     buscar_europa = config.get("solo_union_europea", True)
     consultas = []
@@ -1429,6 +1487,213 @@ def clave_deduplicacion_url(url):
     except Exception:
         return url
 
+def es_url_evento_valida(url, domain=None):
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+        path = parsed.path.lower()
+        domain = (domain or parsed.netloc).lower().removeprefix("www.")
+        dominios_bloqueados = (
+            "wikipedia.org", "youtube.com", "reddit.com", "twitter.com", "x.com",
+            "facebook.com", "instagram.com", "tiktok.com", "linkedin.com",
+            "pinterest.", "spotify.com", "music.apple.com"
+        )
+        if any(b in domain for b in dominios_bloqueados):
+            return False
+        patrones_no_evento = (
+            "/cart", "/carrito", "/checkout", "/account", "/cuenta", "/login", "/signin",
+            "/privacy", "/privacidad", "/cookies", "/terms", "/aviso-legal"
+        )
+        if any(p in path for p in patrones_no_evento):
+            return False
+        return True
+    except Exception:
+        return False
+
+_MESES_ES = {
+    "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
+    "julio": 7, "agosto": 8, "septiembre": 9, "setiembre": 9, "octubre": 10,
+    "noviembre": 11, "diciembre": 12,
+}
+
+def extraer_fecha_evento_futura(texto, solo_futuros=True):
+    if not texto:
+        return (True, None)
+    low = normalizar_texto(texto)
+    if solo_futuros and any(p in low for p in ("evento finalizado", "evento pasado", "ya celebrado", "concierto finalizado", "plazo cerrado")):
+        return (False, None)
+
+    hoy = datetime.now().date()
+    fechas_futuras = []
+    fechas_pasadas = []
+
+    # 1. Formato "14 de marzo de 2027" o "14 marzo 2027"
+    for m in re.finditer(r'\b(\d{1,2})\s+(?:de\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\s+(?:de\s+)?(20\d{2})\b', low):
+        dia, mes_s, anio = int(m.group(1)), m.group(2), int(m.group(3))
+        mes = _MESES_ES.get(mes_s)
+        if mes:
+            try:
+                f = datetime(anio, mes, dia).date()
+                if f >= hoy:
+                    fechas_futuras.append((f, f"{dia:02d}/{mes:02d}/{anio}"))
+                else:
+                    fechas_pasadas.append(f)
+            except ValueError:
+                pass
+
+    # 2. Formato "14/03/2027" o "2027-03-14"
+    for m in re.finditer(r'\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b', low):
+        dia, mes, anio = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            f = datetime(anio, mes, dia).date()
+            if f >= hoy:
+                fechas_futuras.append((f, f"{dia:02d}/{mes:02d}/{anio}"))
+            else:
+                fechas_pasadas.append(f)
+        except ValueError:
+            pass
+
+    for m in re.finditer(r'\b(20\d{2})-(\d{2})-(\d{2})\b', low):
+        anio, mes, dia = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            f = datetime(anio, mes, dia).date()
+            if f >= hoy:
+                fechas_futuras.append((f, f"{dia:02d}/{mes:02d}/{anio}"))
+            else:
+                fechas_pasadas.append(f)
+        except ValueError:
+            pass
+
+    if fechas_futuras:
+        fechas_futuras.sort(key=lambda x: x[0])
+        return (True, fechas_futuras[0][1])
+
+    # 3. Si no hay fecha completa futura pero sí hay años explícitos: comprobar si todos son pasados
+    anios = [int(a) for a in re.findall(r'\b(20[12]\d)\b', low)]
+    if solo_futuros:
+        if fechas_pasadas and not any(a >= hoy.year for a in anios):
+            return (False, None)
+        if anios and all(a < hoy.year for a in anios):
+            return (False, None)
+
+    # 4. Formato "14 de marzo" sin año
+    m_sin_anio = re.search(r'\b(\d{1,2})\s+(?:de\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\b', low)
+    if m_sin_anio:
+        return (True, f"{m_sin_anio.group(1)} de {m_sin_anio.group(2)}")
+
+    return (True, None)
+
+def generar_consultas_evento(producto):
+    termino = re.sub(r'\s+', ' ', (producto.get("busqueda") or producto.get("nombre") or "").strip())
+    provincia_raw = (producto.get("provincia") or "").strip()
+    prov_principal = provincia_raw.split(",")[0].strip() if provincia_raw else ""
+    anio_actual = datetime.now().year
+    anio_sig = anio_actual + 1
+
+    base = f"{termino} {prov_principal}".strip()
+    consultas = [
+        (f'{base} entradas OR concierto OR teatro OR gira', "es-es"),
+        (f'{base} {anio_actual} OR {anio_sig}', "es-es"),
+        (f'{base} site:entradas.com OR site:ticketmaster.es OR site:elcorteingles.es OR site:taquilla.com', "es-es"),
+        (f'{base} site:wegow.com OR site:feverup.com OR site:eventbrite.es OR site:tomaticket.es', "es-es"),
+    ]
+    vistos = set()
+    return [(c, reg) for c, reg in consultas if c not in vistos and not vistos.add(c)]
+
+def es_resultado_valido_evento(producto, titulo, descripcion, url=""):
+    texto_norm = normalizar_texto(f"{titulo} {descripcion} {url}")
+    # 1. Validar que aparece el artista/evento
+    tokens = [normalizar_texto(t) for t in (producto.get("busqueda") or producto.get("nombre") or "").split()]
+    stopwords = {"de", "del", "en", "el", "la", "los", "las", "un", "una", "y", "e", "-", "/"}
+    req = [t for t in tokens if len(t) >= 3 and t not in stopwords]
+    if req and not all(t in texto_norm for t in req):
+        return False
+
+    # 2. Validar provincia/localidad si se especificó
+    prov_raw = producto.get("provincia") or ""
+    provs = [normalizar_texto(p) for p in prov_raw.split(",") if normalizar_texto(p)]
+    if provs and not any(p in texto_norm for p in provs):
+        return False
+
+    return True
+
+async def consultar_evento_async(url, producto, config, browser_mgr, semaphore, snippet_ddg=""):
+    async with semaphore:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+        }
+        texto = None
+        if CurlAsyncSession is not None:
+            try:
+                async with CurlAsyncSession(impersonate="chrome124", timeout=12) as c_session:
+                    resp = await c_session.get(url, headers=headers)
+                    if resp.status_code == 200:
+                        texto = resp.text
+            except Exception:
+                texto = None
+        if not texto:
+            try:
+                timeout = aiohttp.ClientTimeout(total=10)
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.get(url, headers=headers, allow_redirects=True) as response:
+                        if response.status == 200:
+                            texto = await response.text(errors="replace")
+            except Exception:
+                texto = None
+
+        if not texto and browser_mgr.disponible:
+            texto, _, _ = await browser_mgr.get_page_with_json(url)
+
+        if not texto:
+            return None
+
+        titulo = producto["nombre"]
+        m_title = re.search(r'<title[^>]*>(.*?)</title>', texto, re.IGNORECASE | re.DOTALL)
+        if m_title:
+            titulo = html.unescape(m_title.group(1)).strip()
+
+        resumen = _extraer_resumen_visible(texto, limite=3000)
+        texto_eval = f"{titulo} {resumen} {snippet_ddg}".strip()
+
+        if not es_resultado_valido_evento(producto, titulo, texto_eval, url):
+            return None
+
+        es_futura, fecha_txt = extraer_fecha_evento_futura(texto_eval, solo_futuros=producto.get("solo_futuros", True))
+        if not es_futura:
+            print(f"   🕰️ Evento pasado descartado [{producto['nombre']}]: {titulo[:60]} ({url})")
+            return None
+
+        precio_det = extraer_precio(texto, url)
+        precio_conocido = precio_det is not None and precio_det > 0
+        precio = float(precio_det) if precio_conocido else 0.0
+
+        tienda_nombre, pais, _ = detectar_tienda_y_pais(url)
+        return {
+            "producto_id": producto["id"],
+            "producto": producto["nombre"],
+            "tienda": urlparse(url).netloc.lower().removeprefix("www."),
+            "tienda_nombre": tienda_nombre,
+            "pais": pais,
+            "es_internacional": False,
+            "precio": precio,
+            "envio": 0.0,
+            "url": url,
+            "titulo": titulo,
+            "descripcion": resumen[:500],
+            "formato_detectado": None,
+            "condicion": "Evento",
+            "amazon_info": None,
+            "promo_info": None,
+            "evento_info": {
+                "provincia": producto.get("provincia") or "",
+                "fecha_texto": fecha_txt,
+                "precio_conocido": precio_conocido,
+            },
+        }
+
 def es_url_producto_valida(url, domain=None):
     if not url:
         return False
@@ -1494,7 +1759,7 @@ def es_entorno_datacenter():
     return (os.getenv("GITHUB_ACTIONS") == "true") or (os.getenv("CI") == "true")
 
 def es_tienda_bloqueada_en_datacenter(domain):
-    return any(d in domain for d in ("amazon.", "wallapop.", "vinted."))
+    return any(d in domain for d in ("amazon.", "wallapop.", "vinted.", "aliexpress."))
 
 # ============================================================
 # MOTOR ASÍNCRONO CON PLAYWRIGHT (NUEVO)
@@ -1514,10 +1779,11 @@ class BrowserManager:
         try:
             from playwright.async_api import async_playwright
             self.playwright = await async_playwright().start()
-            self.browser = await self.playwright.chromium.launch(
-                headless=True,
-                args=['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled']
-            )
+            launch_args = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled']
+            try:
+                self.browser = await self.playwright.chromium.launch(headless=True, args=launch_args)
+            except Exception:
+                self.browser = await self.playwright.chromium.launch(channel="chrome", headless=True, args=launch_args)
             self.disponible = True
             print("✅ Motor de navegador (Playwright) iniciado correctamente.")
         except Exception as e:
@@ -1589,6 +1855,174 @@ class BrowserManager:
             except Exception as e:
                 print(f"   ⚠️ Playwright falló en {urlparse(url).netloc}: {type(e).__name__} ({e})")
                 return None, None, []
+            finally:
+                await context.close()
+
+    async def get_aliexpress_search_urls(self, query, max_results=5):
+        if not self.disponible or not self.browser:
+            return []
+        from urllib.parse import quote_plus
+        search_url = f"https://es.aliexpress.com/wholesale?SearchText={quote_plus(query)}"
+        async with self.semaphore:
+            context = await self.browser.new_context(
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                locale="es-ES",
+                timezone_id="Europe/Madrid",
+                viewport={'width': 1920, 'height': 1080}
+            )
+            page = await context.new_page()
+            try:
+                await page.route(
+                    "**/*",
+                    lambda route: route.abort() if route.request.resource_type in ["image", "media", "font"] else route.continue_()
+                )
+                await page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+                await page.goto(search_url, wait_until='domcontentloaded', timeout=28000)
+                try:
+                    await page.wait_for_load_state('networkidle', timeout=6000)
+                except Exception:
+                    pass
+                await asyncio.sleep(1.5)
+                if max_results > 6:
+                    for _ in range(2):
+                        await page.evaluate("window.scrollBy(0, 1400)")
+                        await asyncio.sleep(0.8)
+                final_url = page.url.lower()
+                if any(k in final_url for k in ("login.", "punish", "captcha", "baxia")):
+                    print(f"   🛡️ AliExpress Catálogo bloqueado por verificación/login en búsqueda: {query}")
+                    return []
+                items = await page.evaluate("""(limit) => {
+                    const out = [];
+                    const seen = new Set();
+                    document.querySelectorAll('a[href*="/item/"]').forEach(a => {
+                        if (out.length >= limit) return;
+                        const href = a.href || '';
+                        const m = href.match(/(https:\\/\\/[^\\/]+\\/item\\/\\d+\\.html)/);
+                        if (m && !seen.has(m[1])) {
+                            seen.add(m[1]);
+                            const text = (a.innerText || '').trim().replace(/\\s+/g, ' ');
+                            out.push({url: m[1], titulo: text.slice(0, 160)});
+                        }
+                    });
+                    return out;
+                }""", max_results)
+                return items or []
+            except Exception as e:
+                print(f"   ⚠️ AliExpress Catálogo falló buscando '{query}': {type(e).__name__} ({e})")
+                return []
+            finally:
+                await context.close()
+
+    async def get_aliexpress_item_variants(self, url):
+        if not self.disponible or not self.browser:
+            return None, [], None, False
+        target_url = url
+        if "gatewayAdapt=" not in target_url:
+            sep = "&" if "?" in target_url else "?"
+            target_url = f"{target_url}{sep}gatewayAdapt=glo2esp"
+        async with self.semaphore:
+            context = await self.browser.new_context(
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                locale="es-ES",
+                timezone_id="Europe/Madrid",
+                viewport={'width': 1920, 'height': 1080}
+            )
+            page = await context.new_page()
+            pdp_data = None
+
+            async def _on_pdp_response(response):
+                nonlocal pdp_data
+                try:
+                    if response.status == 200 and "mtop.aliexpress.pdp.pc.query" in response.url:
+                        txt = await response.text()
+                        start = txt.find("{")
+                        end = txt.rfind("}")
+                        if start != -1 and end != -1:
+                            pdp_data = json.loads(txt[start:end + 1])
+                except Exception:
+                    pass
+
+            page.on("response", _on_pdp_response)
+            try:
+                await page.route(
+                    "**/*",
+                    lambda route: route.abort() if route.request.resource_type in ["image", "media", "font"] else route.continue_()
+                )
+                await page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+                await page.goto(target_url, wait_until='domcontentloaded', timeout=28000)
+                try:
+                    await page.wait_for_load_state('networkidle', timeout=6000)
+                except Exception:
+                    pass
+                await asyncio.sleep(1.5)
+                if max_results > 6:
+                    for _ in range(2):
+                        await page.evaluate("window.scrollBy(0, 1400)")
+                        await asyncio.sleep(0.8)
+                final_url = page.url.lower()
+                if any(k in final_url for k in ("login.", "punish", "captcha", "baxia")):
+                    return None, [], None, True
+
+                titulo_dom = await page.title()
+                if not pdp_data:
+                    return titulo_dom, [], None, False
+
+                res = (pdp_data.get("data") or {}).get("result") or {}
+                titulo = ((res.get("PRODUCT_TITLE") or {}).get("text") or titulo_dom or "").strip()
+
+                # Extraer coste de envío si está disponible en SHIPPING
+                envio_detectado = None
+                shipping_str = json.dumps(res.get("SHIPPING") or {}, ensure_ascii=False)
+                if "envío gratis" in shipping_str.lower() or "free shipping" in shipping_str.lower():
+                    envio_detectado = 0.0
+                else:
+                    m_env = re.search(r'(\d+[.,]\d{2})\s*€', shipping_str)
+                    if m_env:
+                        envio_detectado = convertir_numero(m_env.group(1))
+
+                sku_obj = res.get("SKU") or {}
+                price_obj = res.get("PRICE") or {}
+                sku_price_map = price_obj.get("skuIdStrPriceInfoMap") or price_obj.get("skuPriceInfoMap") or {}
+
+                img_map = {}
+                for prop in sku_obj.get("skuProperties") or []:
+                    for val in prop.get("skuPropertyValues") or []:
+                        vid = str(val.get("propertyValueIdLong") or val.get("propertyValueId") or "")
+                        if vid:
+                            img_map[vid] = val.get("skuPropertyImagePath") or ""
+
+                variantes = []
+                for sp in sku_obj.get("skuPaths") or []:
+                    sid = str(sp.get("skuIdStr") or sp.get("skuId") or "")
+                    pinfo = sku_price_map.get(sid) or {}
+                    precio_num = convertir_numero(pinfo.get("salePriceString") or pinfo.get("salePriceLocal") or "")
+                    if not precio_num:
+                        continue
+                    attr_raw = sp.get("skuAttr") or ""
+                    partes_nombre = []
+                    for seg in attr_raw.split(";"):
+                        if "#" in seg:
+                            partes_nombre.append(seg.split("#", 1)[1].strip())
+                    nombre_var = " · ".join(p for p in partes_nombre if p) or sid
+                    img_url = ""
+                    for p_part in (sp.get("path") or "").split(";"):
+                        if ":" in p_part:
+                            cand = img_map.get(p_part.split(":", 1)[1], "")
+                            if cand:
+                                img_url = cand
+                                break
+                    variantes.append({
+                        "sku_id": sid,
+                        "nombre": nombre_var,
+                        "precio": precio_num,
+                        "stock": int(sp.get("skuStock") or 0),
+                        "salable": bool(sp.get("salable", True)),
+                        "imagen": img_url,
+                    })
+                return titulo, variantes, envio_detectado, False
+            except Exception as e:
+                print(f"   ⚠️ Playwright falló en detalle AliExpress ({url}): {type(e).__name__} ({e})")
+                return None, [], None, False
             finally:
                 await context.close()
 
@@ -1758,6 +2192,200 @@ async def consultar_url_async(url, producto, config, browser_mgr, semaphore):
             print(f"   ⚠️ No se pudo extraer el precio en {urlparse(url).netloc} (Playwright no disponible en este entorno).")
         return None
 
+def obtener_modo_aliexpress(producto, config):
+    if not config.get("aliexpress_habilitado", True):
+        return "ninguno"
+    modo = str(producto.get("aliexpress_modo") or "").strip().lower()
+    if modo in ("catalogo", "url_directa", "ambos", "ninguno"):
+        return modo
+    urls_ali = producto.get("aliexpress_urls")
+    if isinstance(urls_ali, list) and any(str(u).strip() for u in urls_ali):
+        return "url_directa"
+    return "ninguno"
+
+def _parsear_lista_terminos(valor):
+    if not valor:
+        return []
+    if isinstance(valor, list):
+        return [str(x).strip() for x in valor if str(x).strip()]
+    return [x.strip() for x in str(valor).split(",") if x.strip()]
+
+def _ocr_disponible():
+    import shutil
+    return bool(shutil.which("tesseract"))
+
+def _ejecutar_tesseract_sync(img_bytes):
+    import subprocess
+    import tempfile
+    import os
+    data = img_bytes
+    suffix = ".png"
+    try:
+        from PIL import Image
+        import io
+        im = Image.open(io.BytesIO(img_bytes)).convert("L")
+        if im.width < 800:
+            scale = 2
+            im = im.resize((im.width * scale, im.height * scale), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        data = buf.getvalue()
+    except Exception:
+        suffix = ".img"
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tf:
+            tf.write(data)
+            tmp_path = tf.name
+        proc = subprocess.run(
+            ["tesseract", tmp_path, "stdout", "--psm", "6"],
+            capture_output=True,
+            text=True,
+            timeout=12,
+        )
+        return (proc.stdout or "").strip()
+    except Exception:
+        return ""
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+async def ocr_imagen_url_async(img_url, cache=None):
+    if not img_url:
+        return ""
+    if cache is not None and img_url in cache:
+        return cache[img_url]
+    texto = ""
+    try:
+        img_bytes = None
+        if CurlAsyncSession is not None:
+            try:
+                async with CurlAsyncSession(impersonate="chrome124", timeout=10) as cs:
+                    r = await cs.get(img_url)
+                    if r.status_code == 200:
+                        img_bytes = r.content
+            except Exception:
+                img_bytes = None
+        if img_bytes is None:
+            try:
+                timeout = aiohttp.ClientTimeout(total=10)
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.get(img_url) as resp:
+                        if resp.status == 200:
+                            img_bytes = await resp.read()
+            except Exception:
+                img_bytes = None
+        if img_bytes:
+            texto = await asyncio.to_thread(_ejecutar_tesseract_sync, img_bytes)
+    except Exception:
+        texto = ""
+    if cache is not None:
+        cache[img_url] = texto
+    return texto
+
+def seleccionar_variante_aliexpress(variantes, producto):
+    disponibles = [v for v in variantes if v.get("salable") and v.get("stock", 0) > 0 and v.get("precio", 0) > 0]
+    if not disponibles:
+        return None
+
+    incluir_grupos = _parsear_lista_terminos(producto.get("aliexpress_variante_incluir"))
+    excluir_terms = _parsear_lista_terminos(producto.get("aliexpress_variante_excluir"))
+
+    candidatas = []
+    for v in disponibles:
+        texto_eval = f"{v['nombre']} {v.get('ocr_texto', '')}".strip()
+        v_norm = normalizar_texto(texto_eval)
+        if excluir_terms and any(normalizar_texto(ex) in v_norm for ex in excluir_terms):
+            continue
+        if incluir_grupos:
+            coincide_grupo = False
+            for grp in incluir_grupos:
+                palabras = [p for p in normalizar_texto(grp).split() if p]
+                if palabras and all(p in v_norm for p in palabras):
+                    coincide_grupo = True
+                    break
+            if not coincide_grupo:
+                continue
+        candidatas.append(v)
+
+    if not candidatas:
+        return None
+    candidatas.sort(key=lambda x: x["precio"])
+    return candidatas[0]
+
+async def consultar_aliexpress_url_async(url, producto, config, browser_mgr, semaphore, metodo="catalogo", ocr_cache=None):
+    if not browser_mgr.disponible:
+        return None
+    async with semaphore:
+        titulo, variantes, envio_detectado, bloqueado = await browser_mgr.get_aliexpress_item_variants(url)
+    if bloqueado:
+        print(f"   🛡️ AliExpress bloqueado por verificación/login en {url}")
+        return None
+    if not variantes:
+        print(f"   ℹ️ AliExpress sin variantes/precios detectados en {url}")
+        return None
+
+    variante = seleccionar_variante_aliexpress(variantes, producto)
+    ocr_usado = False
+
+    if not variante and producto.get("aliexpress_variante_incluir") and producto.get("aliexpress_usar_ocr", True):
+        if _ocr_disponible():
+            excluir_terms = _parsear_lista_terminos(producto.get("aliexpress_variante_excluir"))
+            max_u = producto.get("precio_maximo_unidad")
+            tope_ocr = (float(max_u) * 1.5) if max_u else None
+            # Pre-filtrar candidatas válidas con imagen para no hacer OCR innecesario
+            candidatas_ocr = []
+            for v in variantes:
+                if not (v.get("salable") and v.get("stock", 0) > 0 and v.get("precio", 0) > 0 and v.get("imagen")):
+                    continue
+                v_norm = normalizar_texto(v["nombre"])
+                if excluir_terms and any(normalizar_texto(ex) in v_norm for ex in excluir_terms):
+                    continue
+                if tope_ocr and v["precio"] > tope_ocr:
+                    continue
+                candidatas_ocr.append(v)
+
+            if candidatas_ocr:
+                ocr_tasks = [ocr_imagen_url_async(v["imagen"], cache=ocr_cache) for v in candidatas_ocr]
+                ocr_resultados = await asyncio.gather(*ocr_tasks, return_exceptions=True)
+                for v, txt_ocr in zip(candidatas_ocr, ocr_resultados):
+                    if isinstance(txt_ocr, str) and txt_ocr:
+                        v["ocr_texto"] = txt_ocr
+                variante = seleccionar_variante_aliexpress(variantes, producto)
+                if variante and variante.get("ocr_texto"):
+                    ocr_usado = True
+        else:
+            print(f"   ℹ️ OCR (tesseract) no disponible en el sistema; solo se evaluó texto de SKU en {url}")
+
+    if not variante:
+        print(f"   🚫 AliExpress ({url}): ninguna de las {len(variantes)} variantes cumplió stock/filtros de modelo.")
+        return None
+
+    metodo_label = "Búsqueda catálogo AliExpress" if metodo == "catalogo" else "URL directa AliExpress"
+    if ocr_usado:
+        metodo_label += " + OCR imagen"
+    var_label = variante["nombre"]
+    if ocr_usado:
+        var_label = f"{variante['nombre']} [OCR]"
+    desc_ali = f"{metodo_label} | Variante: {var_label} (SKU {variante['sku_id']}, stock {variante['stock']})"
+    oferta = _construir_oferta(producto, url, titulo or producto["nombre"], desc_ali, variante["precio"])
+    if envio_detectado is not None:
+        oferta["envio"] = envio_detectado
+        oferta["envio_conocido"] = True
+    oferta["aliexpress_info"] = {
+        "metodo": metodo,
+        "metodo_label": metodo_label,
+        "variante": var_label,
+        "sku_id": variante["sku_id"],
+        "total_variantes": len(variantes),
+        "ocr_usado": ocr_usado,
+    }
+    return oferta
+
 async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg_coord=None):
     consultas = generar_consultas(producto, config)
     resultados = []
@@ -1780,7 +2408,12 @@ async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg
     if producto.get("urls") and isinstance(producto["urls"], list): urls_fijas.extend(producto["urls"])
 
     if urls_fijas:
-        tasks = [consultar_url_async(u, producto, config, browser_mgr, semaphore) for u in urls_fijas]
+        tasks = [
+            consultar_aliexpress_url_async(u, producto, config, browser_mgr, semaphore, metodo="url_directa")
+            if "aliexpress." in u.lower()
+            else consultar_url_async(u, producto, config, browser_mgr, semaphore)
+            for u in urls_fijas
+        ]
         resultados_fijos = await asyncio.gather(*tasks, return_exceptions=True)
         for res in resultados_fijos:
             if isinstance(res, dict) and res:
@@ -1790,6 +2423,59 @@ async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg
                     vistos.add(res["url"])
                 else:
                     print(f"   🚫 Descartada URL fija [{producto['nombre']}]: '{res['titulo'][:50]}' ({res['precio']:.2f} € en {res['tienda_nombre']})")
+
+    # 1b. Flujo dedicado de AliExpress (diferenciando URL directa vs búsqueda automática en catálogo)
+    modo_ali = obtener_modo_aliexpress(producto, config)
+    if modo_ali != "ninguno":
+        if es_entorno_datacenter():
+            print(f"   🛡️ AliExpress omitido en entorno datacenter/CI para [{producto['nombre']}] (usa MODO_RESIDENCIAL=true).")
+        elif not browser_mgr.disponible:
+            print(f"   ⚠️ AliExpress requiere Playwright activo para [{producto['nombre']}].")
+        else:
+            ocr_cache = {}
+            if modo_ali in ("url_directa", "ambos"):
+                urls_ali = [str(u).strip() for u in (producto.get("aliexpress_urls") or []) if str(u).strip()]
+                urls_ali = [u for u in urls_ali if u not in vistos]
+                if urls_ali:
+                    print(f"   🔗 [AliExpress URL Directa] Comprobando {len(urls_ali)} enlace(s) para [{producto['nombre']}]...")
+                    tasks_ali_dir = [
+                        consultar_aliexpress_url_async(u, producto, config, browser_mgr, semaphore, metodo="url_directa", ocr_cache=ocr_cache)
+                        for u in urls_ali
+                    ]
+                    res_ali_dir = await asyncio.gather(*tasks_ali_dir, return_exceptions=True)
+                    for res in res_ali_dir:
+                        if isinstance(res, dict) and res:
+                            if es_resultado_valido(producto, res["titulo"], res.get("descripcion", ""), res["precio"], config, res["url"]):
+                                var_txt = (res.get("aliexpress_info") or {}).get("variante", "")
+                                print(f"   🎯 [AliExpress URL Directa] Válida [{producto['nombre']}]: {res['precio']:.2f} € | Variante: {var_txt} -> {res['titulo'][:50]}")
+                                resultados.append(res)
+                                vistos.add(res["url"])
+                            else:
+                                print(f"   🚫 [AliExpress URL Directa] Descartada [{producto['nombre']}]: '{res['titulo'][:50]}' ({res['precio']:.2f} €)")
+
+            if modo_ali in ("catalogo", "ambos"):
+                max_res_ali = int(producto.get("aliexpress_max_resultados") or 8)
+                termino_ali = (producto.get("busqueda") or producto.get("nombre") or "").strip()
+                print(f"   🛍️ [AliExpress Catálogo] Buscando '{termino_ali}' en es.aliexpress.com (máx {max_res_ali})...")
+                items_cat = await browser_mgr.get_aliexpress_search_urls(termino_ali, max_results=max_res_ali)
+                urls_cat = [it["url"] for it in items_cat if it.get("url") and it["url"] not in vistos]
+                if urls_cat:
+                    tasks_ali_cat = [
+                        consultar_aliexpress_url_async(u, producto, config, browser_mgr, semaphore, metodo="catalogo", ocr_cache=ocr_cache)
+                        for u in urls_cat
+                    ]
+                    res_ali_cat = await asyncio.gather(*tasks_ali_cat, return_exceptions=True)
+                    for res in res_ali_cat:
+                        if isinstance(res, dict) and res:
+                            if es_resultado_valido(producto, res["titulo"], res.get("descripcion", ""), res["precio"], config, res["url"]):
+                                var_txt = (res.get("aliexpress_info") or {}).get("variante", "")
+                                print(f"   🎯 [AliExpress Catálogo] Válida [{producto['nombre']}]: {res['precio']:.2f} € | Variante: {var_txt} -> {res['titulo'][:50]}")
+                                resultados.append(res)
+                                vistos.add(res["url"])
+                            else:
+                                print(f"   🚫 [AliExpress Catálogo] Descartada [{producto['nombre']}]: '{res['titulo'][:50]}' ({res['precio']:.2f} €)")
+                else:
+                    print(f"   ℹ️ [AliExpress Catálogo] Sin resultados nuevos para '{termino_ali}'.")
 
     # 2. Búsqueda DuckDuckGo serializada, con sesión única y pausa anti-bloqueo
     try:
@@ -1854,17 +2540,21 @@ async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg
                 dedup_key = clave_deduplicacion_url(url)
                 if url in vistos or dedup_key in vistos: continue
                 
-                # FILTRO 4: Validación estricta de URL de producto (usa tu función existente)
-                if not es_url_producto_valida(url, domain): continue
-                
-                # FILTRO 5: Solo permitir dominios de la UE si la opción está activa
-                if config.get("solo_union_europea", True):
-                    if not es_tienda_ue(url): continue
-                elif not es_tienda_ue(url) and not any(x in domain for x in ["amazon.", "wallapop", "vinted", "ebay"]):
-                    continue
+                # FILTRO 4: Validación estricta de URL
+                if es_evento(producto):
+                    if not es_url_evento_valida(url, domain): continue
+                else:
+                    if not es_url_producto_valida(url, domain): continue
+
+                # FILTRO 5: Solo permitir dominios de la UE si la opción está activa (no aplica a eventos)
+                if not es_evento(producto):
+                    if config.get("solo_union_europea", True):
+                        if not es_tienda_ue(url): continue
+                    elif not es_tienda_ue(url) and not any(x in domain for x in ["amazon.", "wallapop", "vinted", "ebay"]):
+                        continue
 
                 # FILTRO 6: Pre-descarte si el resultado de DDG no contiene ninguna palabra clave del producto
-                ddg_texto = normalizar_texto(f"{res.get('title', '')} {url}")
+                ddg_texto = normalizar_texto(f"{res.get('title', '')} {res.get('body', '')} {url}")
                 tokens_busqueda = [normalizar_texto(t).strip() for t in producto.get("busqueda", "").split()]
                 stopwords_pre = {"de", "del", "en", "el", "la", "los", "las", "un", "una", "al", "da", "di", "in", "of", "for", "with", "to", "at", "zu", "im", "am", "und", "y", "e", "-", "/", "&", "+"}
                 tokens_relevantes = [t for t in tokens_busqueda if t and t not in stopwords_pre and len(t) >= 3]
@@ -1873,13 +2563,21 @@ async def buscar_producto_async(producto, pais_default, config, browser_mgr, ddg
 
                 vistos.add(url)
                 vistos.add(dedup_key)
-                tasks_ddg.append(consultar_url_async(url, producto, config, browser_mgr, semaphore))
+                if es_evento(producto):
+                    tasks_ddg.append(consultar_evento_async(url, producto, config, browser_mgr, semaphore, snippet_ddg=f"{res.get('title', '')} {res.get('body', '')}"))
+                else:
+                    tasks_ddg.append(consultar_url_async(url, producto, config, browser_mgr, semaphore))
 
             if tasks_ddg:
                 resultados_ddg = await asyncio.gather(*tasks_ddg, return_exceptions=True)
                 for res in resultados_ddg:
                     if isinstance(res, dict) and res:
-                        if es_resultado_valido(producto, res["titulo"], res.get("descripcion", ""), res["precio"], config, res["url"]):
+                        if es_evento(producto):
+                            ev_info = res.get("evento_info") or {}
+                            fecha_s = ev_info.get("fecha_texto") or "próximamente"
+                            print(f"   🎭 Evento válido [{producto['nombre']}]: {fecha_s} en {res['tienda_nombre']} -> {res['titulo'][:60]}")
+                            resultados.append(res)
+                        elif es_resultado_valido(producto, res["titulo"], res.get("descripcion", ""), res["precio"], config, res["url"]):
                             print(f"   🎯 Oferta válida [{producto['nombre']}]: {res['precio']:.2f} € en {res['tienda_nombre']} -> {res['titulo'][:60]}")
                             resultados.append(res)
                         else:

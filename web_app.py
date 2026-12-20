@@ -818,23 +818,37 @@ HTML_PAGE = """<!DOCTYPE html>
           <input type="text" id="inp-nombre" required placeholder="WD Red Plus 8TB">
         </div>
 
+        <div class="form-row">
+          <div class="form-group">
+            <label>Tipo de rastreo</label>
+            <select id="inp-tipo" onchange="toggleCamposTipo()">
+              <option value="producto">📦 Producto (compra)</option>
+              <option value="evento">🎭 Concierto / Evento en provincia</option>
+            </select>
+          </div>
+          <div class="form-group" id="grp-provincia" style="display:none;">
+            <label>Provincia / Localidades (sep. por comas)</label>
+            <input type="text" id="inp-provincia" placeholder="ej. Málaga, Marbella, Fuengirola">
+          </div>
+        </div>
+
         <div class="form-group">
-          <label>Término de búsqueda / Código de modelo</label>
-          <input type="text" id="inp-busqueda" required placeholder="WD80EFPX">
+          <label>Término de búsqueda / Código de modelo / Artista</label>
+          <input type="text" id="inp-busqueda" required placeholder="WD80EFPX o Manu Sánchez">
         </div>
 
         <div class="form-row">
           <div class="form-group">
-            <label>Precio Máximo Unidad (€)</label>
-            <input type="number" step="0.5" id="inp-precio-max" required placeholder="180">
+            <label id="lbl-precio-max">Precio Máximo Unidad (€)</label>
+            <input type="number" step="0.5" id="inp-precio-max" placeholder="180">
           </div>
-          <div class="form-group">
+          <div class="form-group" id="grp-cantidad">
             <label>Cantidad en Pedido</label>
-            <input type="number" id="inp-cantidad" value="1" min="1" required>
+            <input type="number" id="inp-cantidad" value="1" min="1">
           </div>
         </div>
 
-        <div class="form-row">
+        <div class="form-row" id="grp-medidas">
           <div class="form-group">
             <label>Capacidad (opcional)</label>
             <input type="number" step="0.1" id="inp-capacidad" placeholder="8">
@@ -855,7 +869,7 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="form-group">
+        <div class="form-group" id="grp-otros-formatos">
           <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 6px;">
             <input type="checkbox" id="inp-otros-formatos">
             <span>Permitir otros formatos / packs (comparar por €/peso o volumen equivalente)</span>
@@ -867,6 +881,47 @@ HTML_PAGE = """<!DOCTYPE html>
             <input type="checkbox" id="inp-activo" checked>
             <span>Producto activo (incluir en las búsquedas del monitor)</span>
           </label>
+        </div>
+
+        <div id="grp-aliexpress-panel" style="border-top: 1px solid #e2e8f0; margin-top: 14px; padding-top: 12px;">
+          <div style="font-weight: 600; font-size: 0.9rem; margin-bottom: 8px;">🛍️ AliExpress (verificación en detalle de variantes)</div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Método de búsqueda</label>
+              <select id="inp-ali-modo" onchange="toggleCamposAliExpress()">
+                <option value="ninguno">Desactivado</option>
+                <option value="catalogo">Catálogo AliExpress (automático)</option>
+                <option value="url_directa">URLs directas de AliExpress</option>
+                <option value="ambos">Ambos (Catálogo + URLs directas)</option>
+              </select>
+            </div>
+            <div class="form-group" id="grp-ali-max">
+              <label>Máx. resultados catálogo</label>
+              <input type="number" id="inp-ali-max" value="8" min="1" max="20">
+            </div>
+          </div>
+          <div id="grp-ali-opciones" style="display:none;">
+            <div class="form-row">
+              <div class="form-group">
+                <label>Incluir en variante/modelo (opcional, sep. por comas)</label>
+                <input type="text" id="inp-ali-incluir" placeholder="ej. 2.4G, 240 400 1000 1500, Black">
+              </div>
+              <div class="form-group">
+                <label>Excluir en variante (opcional, sep. por comas)</label>
+                <input type="text" id="inp-ali-excluir" placeholder="ej. case, cable, cover, whetstone">
+              </div>
+            </div>
+            <div class="form-group">
+              <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 8px;">
+                <input type="checkbox" id="inp-ali-ocr" checked>
+                <span>Leer texto en imágenes de variantes con OCR (para packs sin texto en el SKU)</span>
+              </label>
+            </div>
+            <div class="form-group" id="grp-ali-urls">
+              <label>URLs directas de AliExpress (una por línea)</label>
+              <textarea id="inp-ali-urls" rows="2" placeholder="https://es.aliexpress.com/item/1005008845882086.html" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; font-family:inherit; font-size:0.85rem;"></textarea>
+            </div>
+          </div>
         </div>
 
         <div style="display:flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
@@ -988,6 +1043,14 @@ HTML_PAGE = """<!DOCTYPE html>
               <span class="badge ${p.activo !== false ? 'si' : 'no'}">${p.activo !== false ? 'Activo' : 'Pausado'}</span>
             </div>
             <div class="prod-query">🔍 ${escapeHtml(p.busqueda || '')}</div>
+            ${p.tipo === 'evento' ? `<div style="font-size:0.78rem; color:#059669; margin-bottom:6px;">🎭 Evento / Concierto · 📍 ${escapeHtml(p.provincia || 'Cualquier provincia')}</div>` : ''}
+            ${(() => {
+              const m = p.aliexpress_modo || ((Array.isArray(p.aliexpress_urls) && p.aliexpress_urls.length) ? 'url_directa' : 'ninguno');
+              if (m === 'catalogo') return '<div style="font-size:0.78rem; color:#d97706; margin-bottom:6px;">🛍️ AliExpress: Búsqueda en catálogo</div>';
+              if (m === 'url_directa') return '<div style="font-size:0.78rem; color:#2563eb; margin-bottom:6px;">🔗 AliExpress: URL directa</div>';
+              if (m === 'ambos') return '<div style="font-size:0.78rem; color:#7c3aed; margin-bottom:6px;">🛍️🔗 AliExpress: Catálogo + URL directa</div>';
+              return '';
+            })()}
             <div class="prod-meta">
               <div class="meta-box">
                 <span class="lbl">Precio Máximo</span>
@@ -1051,12 +1114,37 @@ HTML_PAGE = """<!DOCTYPE html>
       renderizarProductos();
     }
 
+    function toggleCamposTipo() {
+      const esEv = document.getElementById('inp-tipo').value === 'evento';
+      document.getElementById('grp-provincia').style.display = esEv ? 'block' : 'none';
+      document.getElementById('grp-cantidad').style.display = esEv ? 'none' : 'block';
+      document.getElementById('grp-medidas').style.display = esEv ? 'none' : 'flex';
+      document.getElementById('grp-otros-formatos').style.display = esEv ? 'none' : 'block';
+      document.getElementById('grp-aliexpress-panel').style.display = esEv ? 'none' : 'block';
+      document.getElementById('lbl-precio-max').innerText = esEv ? 'Precio Máximo Entrada (€, opcional)' : 'Precio Máximo Unidad (€)';
+      document.getElementById('inp-precio-max').required = !esEv;
+    }
+
+    function toggleCamposAliExpress() {
+      const modo = document.getElementById('inp-ali-modo').value;
+      document.getElementById('grp-ali-opciones').style.display = modo === 'ninguno' ? 'none' : 'block';
+      document.getElementById('grp-ali-max').style.display = (modo === 'catalogo' || modo === 'ambos') ? 'block' : 'none';
+      document.getElementById('grp-ali-urls').style.display = (modo === 'url_directa' || modo === 'ambos') ? 'block' : 'none';
+    }
+
     function abrirModalProducto() {
       document.getElementById('prod-idx').value = "-1";
       document.getElementById('modal-producto-title').innerText = "Añadir Producto";
       document.getElementById('form-producto').reset();
+      document.getElementById('inp-tipo').value = 'producto';
+      document.getElementById('inp-provincia').value = '';
       document.getElementById('inp-otros-formatos').checked = false;
       document.getElementById('inp-activo').checked = true;
+      document.getElementById('inp-ali-modo').value = 'ninguno';
+      document.getElementById('inp-ali-max').value = 8;
+      document.getElementById('inp-ali-ocr').checked = true;
+      toggleCamposTipo();
+      toggleCamposAliExpress();
       document.getElementById('modal-producto').style.display = 'flex';
     }
 
@@ -1066,6 +1154,8 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('modal-producto-title').innerText = "Editar Producto";
       document.getElementById('inp-id').value = p.id || '';
       document.getElementById('inp-nombre').value = p.nombre || '';
+      document.getElementById('inp-tipo').value = p.tipo || 'producto';
+      document.getElementById('inp-provincia').value = p.provincia || '';
       document.getElementById('inp-busqueda').value = p.busqueda || '';
       document.getElementById('inp-precio-max').value = p.precio_maximo_unidad || '';
       document.getElementById('inp-cantidad').value = p.cantidad || 1;
@@ -1073,6 +1163,15 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('inp-unidad').value = p.unidad_medida || '';
       document.getElementById('inp-otros-formatos').checked = Boolean(p.permitir_otros_formatos);
       document.getElementById('inp-activo').checked = p.activo !== false;
+      const aliModo = p.aliexpress_modo || ((Array.isArray(p.aliexpress_urls) && p.aliexpress_urls.length) ? 'url_directa' : 'ninguno');
+      document.getElementById('inp-ali-modo').value = aliModo;
+      document.getElementById('inp-ali-max').value = p.aliexpress_max_resultados || 8;
+      document.getElementById('inp-ali-ocr').checked = p.aliexpress_usar_ocr !== false;
+      document.getElementById('inp-ali-incluir').value = Array.isArray(p.aliexpress_variante_incluir) ? p.aliexpress_variante_incluir.join(', ') : (p.aliexpress_variante_incluir || '');
+      document.getElementById('inp-ali-excluir').value = Array.isArray(p.aliexpress_variante_excluir) ? p.aliexpress_variante_excluir.join(', ') : (p.aliexpress_variante_excluir || '');
+      document.getElementById('inp-ali-urls').value = Array.isArray(p.aliexpress_urls) ? p.aliexpress_urls.join('\n') : '';
+      toggleCamposTipo();
+      toggleCamposAliExpress();
       document.getElementById('modal-producto').style.display = 'flex';
     }
 
@@ -1088,6 +1187,9 @@ HTML_PAGE = """<!DOCTYPE html>
         ...anterior,
         id: document.getElementById('inp-id').value.trim(),
         nombre: document.getElementById('inp-nombre').value.trim(),
+        tipo: document.getElementById('inp-tipo').value || 'producto',
+        provincia: document.getElementById('inp-provincia').value.trim() || null,
+        solo_futuros: document.getElementById('inp-tipo').value === 'evento' ? true : undefined,
         busqueda: document.getElementById('inp-busqueda').value.trim(),
         precio_maximo_unidad: parseFloat(document.getElementById('inp-precio-max').value) || null,
         precio_maximo_pedido: anterior.precio_maximo_pedido ?? null,
@@ -1096,7 +1198,13 @@ HTML_PAGE = """<!DOCTYPE html>
         capacidad: parseFloat(document.getElementById('inp-capacidad').value) || null,
         unidad_medida: document.getElementById('inp-unidad').value || null,
         permitir_otros_formatos: document.getElementById('inp-otros-formatos').checked,
-        activo: document.getElementById('inp-activo').checked
+        activo: document.getElementById('inp-activo').checked,
+        aliexpress_modo: document.getElementById('inp-ali-modo').value,
+        aliexpress_max_resultados: parseInt(document.getElementById('inp-ali-max').value) || 8,
+        aliexpress_usar_ocr: document.getElementById('inp-ali-ocr').checked,
+        aliexpress_variante_incluir: document.getElementById('inp-ali-incluir').value.trim() || null,
+        aliexpress_variante_excluir: document.getElementById('inp-ali-excluir').value.trim() || null,
+        aliexpress_urls: document.getElementById('inp-ali-urls').value.split('\n').map(u => u.trim()).filter(Boolean)
       };
 
       if (!CONFIG_ACTUAL.productos) CONFIG_ACTUAL.productos = [];

@@ -8,6 +8,8 @@ Monitor automático de precios configurable mediante `config.json` para rastrear
 
 * **Rastreo en España y la Unión Europea (Sin aduanas):** Consulta automáticamente tiendas del mercado único de la UE (Amazon España, Alemania, Francia, Italia, Países Bajos, Geizhals, Idealo UE, PcComponentes, etc.). **Excluye Reino Unido (UK)**, EE.UU., Suiza y terceros países para evitar aranceles, DUA y costes de importación.
 * **Soporte para Wallapop y Vinted:** Rastrea anuncios de particulares en Wallapop y Vinted, calculando el importe final sumando el envío y el seguro de protección al comprador (4.50 €). Descarta automáticamente artículos rotos, averiados o para piezas.
+* **Soporte para AliExpress (Catálogo y URLs directas con verificación de variantes):** Permite buscar automáticamente en `es.aliexpress.com` o vigilar fichas concretas entrando al detalle del producto para leer los precios reales por SKU/variante (evitando precios gancho de accesorios o piezas sueltas). Diferencia explícitamente el método usado tanto en logs como en Telegram y en el panel web.
+* **Soporte para Conciertos y Eventos por Provincia (`tipo: "evento"`):** Permite vigilar si un artista o espectáculo llega próximamente a una provincia concreta (ej. `Manu Sánchez` en `Málaga`), filtrando eventos pasados y alertando en Telegram con la fecha detectada y el enlace.
 * **Gastos de envío a España incluidos:** 
   * Detecta envíos gratis en España e internacionales.
   * Si compras en una tienda europea (ej. Amazon Alemania), aplica el coste estimado de envío internacional a España (por defecto 6.50 €) si no viene desglosado en el texto, evitando que te sorprendan portes caros al pagar.
@@ -75,6 +77,7 @@ El comportamiento del monitor se controla desde `config.json`:
 * `incluir_envio` (bool): Si es `true`, suma siempre los gastos de envío al coste final.
 * `envio_por_defecto` (float): Coste de envío nacional estimado si la tienda española no lo especifica ni es gratis (ej: `4.50` €).
 * `intervalo_minutos` (int): Tiempo mínimo entre ejecuciones locales. En GitHub Actions se sincroniza con el cron del workflow.
+* `aliexpress_habilitado` (bool): Activa o desactiva globalmente las búsquedas en AliExpress (por defecto `true`). En entornos de datacenter/CI se omite automáticamente salvo que `MODO_RESIDENCIAL=true`.
 
 ### Opciones por producto:
 * `busqueda`: Código de modelo exacto (ej. `WD60EFPX`) o términos clave.
@@ -85,6 +88,66 @@ El comportamiento del monitor se controla desde `config.json`:
 * `capacidad`: Capacidad unitaria (ej. `8` para 8TB).
 * `cantidad`: Número de unidades para el pedido (el coste de envío se suma una sola vez al total del lote).
 * `activo`: `true` para monitorizar, `false` para pausar.
+* `aliexpress_modo`: Método de búsqueda en AliExpress para ese producto:
+  * `"ninguno"` *(por defecto)*: No busca en AliExpress.
+  * `"catalogo"`: Búsqueda automática en el catálogo de `es.aliexpress.com`, entrando al detalle de los primeros resultados para verificar variantes y precio real.
+  * `"url_directa"`: Vigila únicamente las fichas indicadas en `aliexpress_urls` *(si `aliexpress_urls` tiene enlaces y no se define `aliexpress_modo`, se asume `"url_directa"`)*.
+  * `"ambos"`: Combina búsqueda automática en catálogo y vigilancia de URLs directas.
+* `aliexpress_max_resultados`: Número máximo de fichas del catálogo de AliExpress a inspeccionar por producto (por defecto `8`, hasta `20` para búsquedas intensivas).
+* `aliexpress_variante_incluir`: Texto o lista de palabras clave (separadas por comas) que debe contener el nombre de la variante/SKU seleccionada o el texto leído de su imagen (ej. `"240 400 1000 1500"`, `"C Set"`, `"2.4G, Black"`).
+* `aliexpress_variante_excluir`: Texto o lista de palabras clave a descartar en la variante para evitar precios gancho de accesorios (ej. `"case, cable, cover, whetstone"`).
+* `aliexpress_usar_ocr`: `true` *(por defecto)* para leer mediante OCR (`tesseract`) el texto impreso en las miniaturas de las variantes cuando el nombre del SKU es genérico (ej. `A Set`, `B Set`, `C Set`). La imagen Docker ya incluye `tesseract-ocr`; en ejecución local requiere tener `tesseract` instalado.
+* `aliexpress_urls`: Lista de URLs directas de AliExpress (`https://es.aliexpress.com/item/....html`) para el modo `"url_directa"` o `"ambos"`.
+
+#### Ejemplo de configuración para AliExpress
+```json
+{
+  "id": "8bitdo-64",
+  "nombre": "8BitDo 64 2.4G Wireless Controller",
+  "busqueda": "8BitDo 64 2.4G Wireless Controller",
+  "precio_maximo_unidad": 45,
+  "aliexpress_modo": "catalogo",
+  "aliexpress_max_resultados": 5,
+  "aliexpress_variante_excluir": "case, cable, bag, cover",
+  "activo": true
+},
+{
+  "id": "afilador-cuchillos",
+  "nombre": "Afilador enrollable diamante 15/20",
+  "busqueda": "Afilador de cuchillos enrollable",
+  "precio_maximo_unidad": 25,
+  "aliexpress_modo": "url_directa",
+  "aliexpress_variante_incluir": "C Set",
+  "aliexpress_urls": [
+    "https://es.aliexpress.com/item/1005008845882086.html"
+  ],
+  "activo": true
+}
+```
+
+> [!NOTE]
+> AliExpress bloquea habitualmente IPs de datacenter (como GitHub Actions), por lo que este flujo está pensado para ejecutarse en entorno residencial (`MODO_RESIDENCIAL=true`) con Playwright activo. Cuando cada vendedor nombra sus packs con códigos genéricos (`A Set`, `B Set`, `C Set`) y pone los detalles en la foto, `aliexpress_usar_ocr: true` permite buscar de forma intensiva entre múltiples vendedores usando las palabras clave del modelo real (ej. `"240 400 1000 1500"`).
+
+### 🎭 Conciertos y Eventos por Provincia (`tipo: "evento"`)
+También puedes configurar entradas para detectar **próximos conciertos, obras o eventos** en una provincia concreta (sin requerir precio máximo ni gastos de envío):
+* `tipo`: `"evento"` (por defecto `"producto"`).
+* `busqueda`: Nombre del artista, gira o evento (ej. `"Manu Sánchez"`).
+* `provincia`: Provincia o lista de localidades separadas por comas (ej. `"Málaga"` o `"Málaga, Marbella, Fuengirola"`).
+* `solo_futuros`: `true` *(por defecto)* para descartar automáticamente noticias o fechas ya celebradas.
+* `precio_maximo_unidad`: Opcional (`null` para recibir cualquier evento detectado, o un importe máximo de entrada en €).
+
+```json
+{
+  "id": "manu-sanchez-malaga",
+  "nombre": "Manu Sánchez en Málaga",
+  "tipo": "evento",
+  "busqueda": "Manu Sánchez",
+  "provincia": "Málaga",
+  "precio_maximo_unidad": null,
+  "solo_futuros": true,
+  "activo": true
+}
+```
 
 ---
 
@@ -150,7 +213,7 @@ Puedes recibir las alertas por mensaje privado o en un grupo:
 
 El monitor incluye un servidor web ultraligero integrado (desarrollado con la librería estándar de Python, consumo ~10 MB RAM) accesible en el puerto `9999` (o el puerto configurado):
 
-* **📦 Gestión visual de productos:** Añade, edita, pausa o elimina productos en `config.json` directamente desde tu navegador o móvil sin tocar ficheros.
+* **📦 Gestión visual de productos:** Añade, edita, pausa o elimina productos en `config.json` directamente desde tu navegador o móvil sin tocar ficheros, incluyendo el selector de método de AliExpress (`Catálogo`, `URL directa`, `Ambos` o `Desactivado`), filtros de variante/modelo y distintivos visuales en cada tarjeta.
 * **📊 Visor de histórico (`historico.csv`):** Consulta todas las observaciones registradas, con buscador en tiempo real, filtros y botones con enlace directo a la oferta.
 * **🧠 Visor de estado (`monitor_state.json`):** Revisa qué ofertas están registradas para evitar alertas repetidas, con opción de eliminar alertas individuales o resetear el estado.
 * **▶️ Comprobación bajo demanda:** Botón para ejecutar el rastreo manualmente en cualquier momento.

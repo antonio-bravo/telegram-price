@@ -27,6 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libasound2 \
         libpango-1.0-0 \
         libcairo2 \
+        tesseract-ocr \
+        tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Dependencias de Python y navegador Chromium (Solo se reconstruye si cambia requirements.txt)

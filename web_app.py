@@ -1169,7 +1169,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('inp-ali-ocr').checked = p.aliexpress_usar_ocr !== false;
       document.getElementById('inp-ali-incluir').value = Array.isArray(p.aliexpress_variante_incluir) ? p.aliexpress_variante_incluir.join(', ') : (p.aliexpress_variante_incluir || '');
       document.getElementById('inp-ali-excluir').value = Array.isArray(p.aliexpress_variante_excluir) ? p.aliexpress_variante_excluir.join(', ') : (p.aliexpress_variante_excluir || '');
-      document.getElementById('inp-ali-urls').value = Array.isArray(p.aliexpress_urls) ? p.aliexpress_urls.join('\n') : '';
+      document.getElementById('inp-ali-urls').value = Array.isArray(p.aliexpress_urls) ? p.aliexpress_urls.join('\\n') : '';
       toggleCamposTipo();
       toggleCamposAliExpress();
       document.getElementById('modal-producto').style.display = 'flex';
@@ -1204,7 +1204,7 @@ HTML_PAGE = """<!DOCTYPE html>
         aliexpress_usar_ocr: document.getElementById('inp-ali-ocr').checked,
         aliexpress_variante_incluir: document.getElementById('inp-ali-incluir').value.trim() || null,
         aliexpress_variante_excluir: document.getElementById('inp-ali-excluir').value.trim() || null,
-        aliexpress_urls: document.getElementById('inp-ali-urls').value.split('\n').map(u => u.trim()).filter(Boolean)
+        aliexpress_urls: document.getElementById('inp-ali-urls').value.split('\\n').map(u => u.trim()).filter(Boolean)
       };
 
       if (!CONFIG_ACTUAL.productos) CONFIG_ACTUAL.productos = [];

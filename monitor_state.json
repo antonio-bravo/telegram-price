@@ -11,7 +11,31 @@
     "609c730da72ec16d16b0a075c221b9241392919666b242eba77955bbe900acc9": {
       "precio": 31.03,
       "ultima_alerta": "2026-11-28T22:50:46.537447+00:00"
+    },
+    "80ba65e250039d54a85be645209912f6c4fdbba0a28f783de8f81fcd628c6a94": {
+      "producto_id": "manu-sanchez",
+      "producto": "manu sanchez malaga",
+      "tienda": "El Corte Inglés",
+      "url": "https://www.elcorteingles.es/entradas/teatro/entradas-manu-sanchez-malaga/",
+      "precio": 27.5,
+      "ultima_alerta": "2026-12-30T01:58:00.405067+00:00"
+    },
+    "2c8353f2a92cd0e6162f761d0ab4e6cbbe1fa60eff519a0d4c0756bfd3157c6d": {
+      "producto_id": "manu-sanchez",
+      "producto": "manu sanchez malaga",
+      "tienda": "tomaticket.es",
+      "url": "https://www.tomaticket.es/es-es/artista/manu-sanchez/malaga",
+      "precio": 0.0,
+      "ultima_alerta": "2026-12-30T01:58:01.143480+00:00"
+    },
+    "2ec9b2fcd7d7f6c4704e39fb751a8ddb6c5cd973b52565140cad3920e7526d04": {
+      "producto_id": "manu-sanchez",
+      "producto": "manu sanchez malaga",
+      "tienda": "mmalaga.es",
+      "url": "https://mmalaga.es/agenda/monologo-manu-sanchez-malaga/",
+      "precio": 0.0,
+      "ultima_alerta": "2026-12-30T01:58:01.689501+00:00"
     }
   },
-  "ddg_product_offset": 1
+  "ddg_product_offset": 2
 }

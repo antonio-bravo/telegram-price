@@ -1556,24 +1556,96 @@ def es_url_evento_valida(url, domain=None):
         return False
 
 _MESES_ES = {
-    "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
-    "julio": 7, "agosto": 8, "septiembre": 9, "setiembre": 9, "octubre": 10,
-    "noviembre": 11, "diciembre": 12,
+    "enero": 1, "ene": 1,
+    "febrero": 2, "feb": 2,
+    "marzo": 3, "mar": 3,
+    "abril": 4, "abr": 4,
+    "mayo": 5, "may": 5,
+    "junio": 6, "jun": 6,
+    "julio": 7, "jul": 7,
+    "agosto": 8, "ago": 8,
+    "septiembre": 9, "setiembre": 9, "sep": 9, "sept": 9,
+    "octubre": 10, "oct": 10,
+    "noviembre": 11, "nov": 11,
+    "diciembre": 12, "dic": 12,
 }
 
-def extraer_fecha_evento_futura(texto, solo_futuros=True):
-    if not texto:
-        return (True, None)
-    low = normalizar_texto(texto)
-    if solo_futuros and any(p in low for p in ("evento finalizado", "evento pasado", "ya celebrado", "concierto finalizado", "plazo cerrado")):
+def _extraer_contenido_evento(html_raw, limite=6000):
+    if not html_raw:
+        return ""
+    limpio = re.sub(r'<(script|style|noscript|nav|header|footer|aside)\b[^>]*>.*?</\1>', ' ', html_raw, flags=re.IGNORECASE | re.DOTALL)
+    limpio = re.sub(r'<[^>]+>', ' ', limpio)
+    limpio = html.unescape(re.sub(r'\s+', ' ', limpio)).strip()
+    return limpio[:limite]
+
+def _extraer_fechas_jsonld_evento(html_raw):
+    if not html_raw:
+        return [], []
+    hoy = datetime.now().date()
+    futuras = []
+    pasadas = []
+
+    def _rec(obj):
+        if isinstance(obj, list):
+            for it in obj:
+                _rec(it)
+            return
+        if not isinstance(obj, dict):
+            return
+        tipo = str(obj.get("@type") or "").lower()
+        if "event" in tipo:
+            for k in ("startDate", "endDate"):
+                val = str(obj.get(k) or "").strip()
+                m = re.match(r'^(\d{4})-(\d{2})-(\d{2})', val)
+                if m:
+                    try:
+                        f = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).date()
+                        if f >= hoy:
+                            futuras.append((f, f"{f.day:02d}/{f.month:02d}/{f.year}"))
+                        else:
+                            pasadas.append(f)
+                    except ValueError:
+                        pass
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                _rec(v)
+
+    for m in re.finditer(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html_raw, re.IGNORECASE | re.DOTALL):
+        try:
+            data = json.loads(m.group(1).strip())
+            _rec(data)
+        except Exception:
+            pass
+    return futuras, pasadas
+
+def extraer_fecha_evento_futura(texto, solo_futuros=True, html_raw=""):
+    hoy = datetime.now().date()
+    low = normalizar_texto(texto or "")
+    frases_descarte = (
+        "evento finalizado", "evento pasado", "ya celebrado", "concierto finalizado",
+        "plazo cerrado", "evento caducado", "no hay eventos", "no hay entradas",
+        "no hay fechas", "sin proximas fechas", "actualmente no hay",
+        "no se han encontrado eventos", "no tiene proximos conciertos", "no hay proximos eventos"
+    )
+    if solo_futuros and any(p in low for p in frases_descarte):
         return (False, None)
 
-    hoy = datetime.now().date()
+    ld_fut, ld_pas = _extraer_fechas_jsonld_evento(html_raw)
+    if ld_fut:
+        ld_fut.sort(key=lambda x: x[0])
+        return (True, ld_fut[0][1])
+    if solo_futuros and ld_pas and not ld_fut:
+        return (False, None)
+
+    if not low:
+        return (not solo_futuros, None)
+
     fechas_futuras = []
     fechas_pasadas = []
 
-    # 1. Formato "14 de marzo de 2027" o "14 marzo 2027"
-    for m in re.finditer(r'\b(\d{1,2})\s+(?:de\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\s+(?:de\s+)?(20\d{2})\b', low):
+    meses_pat = "|".join(_MESES_ES.keys())
+    # 1. Formato "14 de marzo de 2027" o "19 ENE 2026"
+    for m in re.finditer(rf'\b(\d{{1,2}})\s+(?:de\s+)?({meses_pat})\.?\s+(?:de\s+)?(20\d{{2}})\b', low):
         dia, mes_s, anio = int(m.group(1)), m.group(2), int(m.group(3))
         mes = _MESES_ES.get(mes_s)
         if mes:
@@ -1613,19 +1685,13 @@ def extraer_fecha_evento_futura(texto, solo_futuros=True):
         fechas_futuras.sort(key=lambda x: x[0])
         return (True, fechas_futuras[0][1])
 
-    # 3. Si no hay fecha completa futura pero sí hay años explícitos: comprobar si todos son pasados
-    anios = [int(a) for a in re.findall(r'\b(20[12]\d)\b', low)]
     if solo_futuros:
-        if fechas_pasadas and not any(a >= hoy.year for a in anios):
-            return (False, None)
-        if anios and all(a < hoy.year for a in anios):
-            return (False, None)
+        return (False, None)
 
-    # 4. Formato "14 de marzo" sin año
-    m_sin_anio = re.search(r'\b(\d{1,2})\s+(?:de\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\b', low)
-    if m_sin_anio:
-        return (True, f"{m_sin_anio.group(1)} de {m_sin_anio.group(2)}")
-
+    if fechas_pasadas:
+        fechas_pasadas.sort()
+        f0 = fechas_pasadas[-1]
+        return (True, f"{f0.day:02d}/{f0.month:02d}/{f0.year}")
     return (True, None)
 
 def generar_consultas_evento(producto):
@@ -1699,13 +1765,13 @@ async def consultar_evento_async(url, producto, config, browser_mgr, semaphore, 
         if m_title:
             titulo = html.unescape(m_title.group(1)).strip()
 
-        resumen = _extraer_resumen_visible(texto, limite=3000)
+        resumen = _extraer_contenido_evento(texto, limite=6000)
         texto_eval = f"{titulo} {resumen} {snippet_ddg}".strip()
 
         if not es_resultado_valido_evento(producto, titulo, texto_eval, url):
             return None
 
-        es_futura, fecha_txt = extraer_fecha_evento_futura(texto_eval, solo_futuros=producto.get("solo_futuros", True))
+        es_futura, fecha_txt = extraer_fecha_evento_futura(texto_eval, solo_futuros=producto.get("solo_futuros", True), html_raw=texto)
         if not es_futura:
             print(f"   🕰️ Evento pasado descartado [{producto['nombre']}]: {titulo[:60]} ({url})")
             return None
